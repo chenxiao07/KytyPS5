@@ -11,7 +11,7 @@
 //   kyty_shader_precompile --game <dir> --seeds <file> --make-hints <file> --recorded <file> [--recorded <file>...]
 //   kyty_shader_precompile --game <dir> --seeds <file> --apply-hints <file> --out <file>
 //
-// The game <dir> can also be the game packed into a ZArchive (a .zar file, read without extracting it); --param
+// The game <dir> can also be a ZArchive (.zar) or PS5 FPKG (.pkg), read without extracting it; --param
 // copies its sce_sys/param.json to <file> (the scripts read the title and version of a .zar so).
 // compiles the shaders and pipelines of a seed file on a headless Vulkan device (the one the emulator
 // creates, without a window) into the static pipeline cache _PipelineCache/static/<title>_<version>.bin, which
@@ -155,10 +155,11 @@ static int Usage() {
 	                     "       kyty_shader_precompile --game <dir> --make-seeds <file> [--states <pass-states.json>] "
 	                     "[--stages cs,gfx] [--limit <n>]\n"
 	                     "       kyty_shader_precompile --game <dir> --param <file>\n"
+	                     "       kyty_shader_precompile --game <dir> --extract <member> <file>\n"
 	                     "       kyty_shader_precompile --game <dir> --seeds <file> --make-hints <file> --recorded <file> "
 	                     "[--recorded <file>...]\n"
 	                     "       kyty_shader_precompile --game <dir> --seeds <file> --apply-hints <file> --out <file>\n"
-	                     "(<dir>: the game folder, or the game packed into a ZArchive: a .zar file)\n");
+	                     "(<dir>: the game folder, a .zar archive, or a PS5 .pkg FPKG)\n");
 	return 2;
 }
 
@@ -183,6 +184,8 @@ int main(int argc, char* argv[]) {
 	bool                             amd         = false; // --amd
 	bool                             validate    = false; // --validate: SPIR-V validation of every module
 	std::filesystem::path            param_copy;          // --param
+	std::filesystem::path            extract_member;       // --extract
+	std::filesystem::path            extract_out;
 	std::filesystem::path              make_hints, apply_hints; // --make-hints, --apply-hints
 	std::vector<std::filesystem::path> recordings;              // --recorded (--make-hints)
 	options.threads = std::max(1u, std::thread::hardware_concurrency());
@@ -238,6 +241,10 @@ int main(int argc, char* argv[]) {
 			make_seeds.out = argv[++i];
 		} else if (arg == "--param") {
 			param_copy = argv[++i];
+		} else if (arg == "--extract") {
+			if (i + 2 >= argc) return Usage();
+			extract_member = argv[++i];
+			extract_out    = argv[++i];
 		} else if (arg == "--make-hints") {
 			make_hints = argv[++i];
 		} else if (arg == "--apply-hints") {
@@ -264,6 +271,25 @@ int main(int argc, char* argv[]) {
 	if (Common::IsSupportedArchive(game) && Common::File::IsFileExisting(game)) {
 		archive = Common::OpenArchive(game);
 		game    = Common::MakeArchivePath(game);
+	}
+	// One member of the game (or its archive) copied out: launcher icons, test fixtures.
+	if (!extract_member.empty()) {
+		if (game.empty() || extract_out.empty()) return Usage();
+		Common::File in;
+		if (!in.Open(game / extract_member, Common::File::Mode::Read)) {
+			std::fprintf(stderr, "no %s in %s\n", extract_member.string().c_str(),
+			             game.string().c_str());
+			return 1;
+		}
+		const auto text = in.ReadWholeBuffer();
+		Common::File out;
+		if (!out.Create(extract_out)) {
+			std::fprintf(stderr, "cannot write %s\n", extract_out.string().c_str());
+			return 1;
+		}
+		uint32_t written = 0;
+		out.Write(text, &written);
+		return written == text.Size() ? 0 : 1;
 	}
 	// The game's param.json copied (no Vulkan device, none of the emulator's subsystems).
 	if (!param_copy.empty()) {

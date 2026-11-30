@@ -55,9 +55,9 @@ fi
 # MANGO=1: MangoHud FPS/CPU/GPU overlay; off by default (MANGO=0).
 # GAMEMODE=1: runs the emulator through Feral's gamemoderun (https://github.com/FeralInteractive/gamemode), which asks
 # gamemoded for its optimisations (CPU governor, I/O and process priority...) while the game runs; off by default.
-# The game: KYTY_GAME (its folder, or a .zar archive).
+# The game: KYTY_GAME (its folder, a .zar archive, or a PS5 .pkg FPKG).
 GAME="${KYTY_GAME:-}"
-[ -n "$GAME" ] || { echo "set KYTY_GAME to the game (its folder, or a .zar archive)" >&2; exit 1; }
+[ -n "$GAME" ] || { echo "set KYTY_GAME to the game (its folder, a .zar archive, or a PS5 .pkg)" >&2; exit 1; }
 # The vblank: KYTY_VBLANK (default 60), or a --vblank-frequency among the arguments. Above 60 Hz Demon's Souls needs
 # gameMinDeltaTime (as run-windows.ps1 gives it, 5550c1bb): it steps its game by at least a frame of its target rate
 # each frame, so every frame past 60 fps (30 in the cinematic mode) played the game that much faster.

@@ -21,6 +21,8 @@ public:
 	[[nodiscard]] uint64_t Tell() const;
 	bool                   Seek(uint64_t offset);
 	void                   Read(void* data, uint32_t size, uint32_t* bytes_read);
+	// True when the last Read hit a genuine backend I/O/decode failure.
+	[[nodiscard]] bool     HasError() const;
 	// A read at `offset` that leaves the position alone: any number of threads can share the file.
 	uint32_t ReadAt(uint64_t offset, void* data, uint32_t size) const;
 

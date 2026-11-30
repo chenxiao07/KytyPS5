@@ -230,12 +230,14 @@ void DrawMark(Mark mark, float size) {
 LauncherWindow::LauncherWindow(LauncherContext& context, SDL_Renderer* renderer)
     : context_(context), commands_(context), renderer_(renderer), keyboard_editor_(renderer) {
 	game_text_      = S().Str("game");
+	update_text_    = S().Str("update");
 	extra_text_     = S().Str("extra_args");
 	wanted_taa_     = S().Int("render") > 0 ? S().Int("render") : 1440;
 	wanted_sr_      = S().Int("render_dlss") > 0 ? S().Int("render_dlss") : 1080;
 	dlss_available_ = context_.DlssAvailable();
 	fsr4_available_ = context_.Fsr4Available();
 	LoadGame(game_text_);
+	LoadUpdate(update_text_);
 }
 
 LauncherWindow::~LauncherWindow() {
@@ -784,6 +786,20 @@ void LauncherWindow::PlayPage() {
 			                                game_.title_id, game_.version}));
 		else
 			check(Mark::Bad, T(Trim(game_text_).empty() ? "game.none" : "game.bad"));
+		if (!Trim(update_text_).empty()) {
+			if (update_job_ != nullptr)
+				check(Mark::Busy, T("update.loading"));
+			else if (!update_.Found())
+				check(Mark::Bad, T("update.bad"));
+			else if (game_.Found() && !game_.title_id.empty() &&
+			         update_.title_id != game_.title_id)
+				check(Mark::Bad,
+				      F("update.mismatch", {update_.title_id, game_.title_id}));
+			else
+				check(Mark::Good, F("update.ok", {update_.name.empty() ? update_.title_id
+				                                                       : update_.name,
+				                                 update_.title_id, update_.version}));
+		}
 		if (context_.gpus.empty()) {
 			check(Mark::Warn, T("gpu.none"));
 		} else {
@@ -835,6 +851,25 @@ void LauncherWindow::PlayPage() {
 		if (FlatButton(T("button.folder"))) PickFolder(false);
 		ImGui::SameLine();
 		if (FlatButton(T("button.zar"))) PickFolder(true);
+		ImGui::SameLine();
+		if (FlatButton(T("button.pkg"))) PickPackage(false);
+		ImGui::Dummy({0, 6.0f * scale_});
+		ImGui::PushStyleColor(ImGuiCol_Text, V(TextDimColor));
+		ImGui::TextUnformatted(T("update.label"));
+		ImGui::PopStyleColor();
+		ImGui::SetNextItemWidth(-1);
+		if (ImGui::InputText("##update-path", &update_text_)) {
+			update_edit_         = std::chrono::steady_clock::now();
+			update_edit_pending_ = true;
+		}
+		if (FlatButton(T("button.update"))) PickPackage(true);
+		ImGui::SameLine();
+		if (FlatButton(T("button.updateClear"))) {
+			update_text_.clear();
+			update_ = GameInfo {};
+			S().Set("update", std::string());
+			Changed();
+		}
 	});
 	ImGui::Dummy({0, 10.0f * scale_});
 	Card("##summary", [&] {
@@ -846,6 +881,9 @@ void LauncherWindow::PlayPage() {
 		ImGui::Dummy({0, 2.0f * scale_});
 		std::vector<std::pair<std::string, std::string>> lines;
 		(void)Summary(&lines);
+		if (!Trim(update_text_).empty())
+			lines.push_back({T("summary.update"),
+			                 update_.Found() ? update_.version : std::string(T("update.bad"))});
 		if (ImGui::BeginTable("##summary-table", 2, ImGuiTableFlags_None)) {
 			ImGui::TableSetupColumn("label", ImGuiTableColumnFlags_WidthFixed);
 			ImGui::TableSetupColumn("value", ImGuiTableColumnFlags_WidthStretch);
@@ -1677,6 +1715,21 @@ void LauncherWindow::StartInTerminal(const Launch& launch) {
 
 void LauncherWindow::Play() {
 	S().Set("game", Trim(game_text_));
+	S().Set("update", Trim(update_text_));
+	if (!Trim(update_text_).empty()) {
+		if (update_job_ != nullptr) {
+			Message(T("update.loading"));
+			return;
+		}
+		if (!update_.Found()) {
+			Message(T("update.bad"));
+			return;
+		}
+		if (game_.Found() && !game_.title_id.empty() && update_.title_id != game_.title_id) {
+			Message(F("update.mismatch", {update_.title_id, game_.title_id}));
+			return;
+		}
+	}
 	S().Save();
 	// The keyboard prompts' icons (or the originals back) before the emulator starts; a refusal says
 	// why and nothing starts (launcher-windows' StartPlay).
@@ -1713,6 +1766,27 @@ void LauncherWindow::LoadGame(const std::string& path) {
 	game_job_  = job;
 	game_      = GameInfo {};
 	game_.path = trimmed;
+	std::thread([job, trimmed, tool = context_.precompile_tool, root = context_.root] {
+		job->value = GameInfo::Read(trimmed, tool, root);
+		job->done  = true;
+		Wake();
+	}).detach();
+}
+
+void LauncherWindow::LoadUpdate(const std::string& path) {
+	const auto trimmed = Trim(path);
+	if (trimmed != S().Str("update")) {
+		S().Set("update", trimmed);
+		Changed();
+	}
+	update_job_ = nullptr;
+	update_     = GameInfo {};
+	update_.path = trimmed;
+	if (trimmed.empty()) {
+		return;
+	}
+	auto job     = std::make_shared<Job<GameInfo>>();
+	update_job_  = job;
 	std::thread([job, trimmed, tool = context_.precompile_tool, root = context_.root] {
 		job->value = GameInfo::Read(trimmed, tool, root);
 		job->done  = true;
@@ -1759,6 +1833,59 @@ void LauncherWindow::CheckStore(bool force) {
 	}).detach();
 }
 
+void LauncherWindow::PickPackage(bool update) {
+	if (picker_job_ != nullptr) return;
+	picker_update_     = update;
+	browser_extension_ = ".pkg";
+	browser_title_     = update ? "dialog.update" : "dialog.pkg";
+	const auto      current = Trim(update ? update_text_ : game_text_);
+	std::error_code error;
+	fs::path        start = current.empty() ? fs::path() : fs::path(current);
+	if (!start.empty() && !fs::is_directory(start, error)) start = start.parent_path();
+	if (start.empty() || !fs::is_directory(start, error)) {
+		const char* home = std::getenv("HOME");
+		start            = home != nullptr ? home : "/";
+	}
+	std::string desktop;
+	if (const char* value = std::getenv("XDG_CURRENT_DESKTOP"); value != nullptr)
+		desktop = Lower(value);
+	const bool               kde   = desktop.find("kde") != std::string::npos;
+	const auto               title = std::string(T(browser_title_.c_str()));
+	std::vector<std::string> argv;
+	auto                     zenity = [&](const std::string& program) {
+        argv = {program, "--file-selection", "--title=" + title,
+                "--filename=" + (start / "").string(),
+                "--file-filter=PS5 package (*.pkg) | *.pkg"};
+	};
+	auto kdialog = [&] {
+		argv = {"kdialog",           "--title",      title,
+		        "--getopenfilename", start.string(), "*.pkg|PS5 package (*.pkg)"};
+	};
+	if (kde && Platform::HasProgram("kdialog"))
+		kdialog();
+	else if (Platform::HasProgram("zenity"))
+		zenity("zenity");
+	else if (Platform::HasProgram("qarma"))
+		zenity("qarma");
+	else if (Platform::HasProgram("kdialog"))
+		kdialog();
+	if (argv.empty()) {
+		browser_open_     = true;
+		browser_zar_      = true;
+		browser_path_     = start.string();
+		browser_selected_ = "";
+		return;
+	}
+	auto job    = std::make_shared<Job<std::string>>();
+	picker_job_ = job;
+	std::thread([job, argv] {
+		std::string output;
+		if (Platform::Run(argv, &output, 24 * 3600 * 1000) == 0) job->value = output;
+		job->done = true;
+		Wake();
+	}).detach();
+}
+
 void LauncherWindow::Activated() {
 	CheckStore(false);
 	dlss_available_ = context_.DlssAvailable();
@@ -1771,12 +1898,21 @@ void LauncherWindow::Poll() {
 		game_edit_pending_ = false;
 		LoadGame(game_text_);
 	}
+	if (update_edit_pending_ &&
+	    std::chrono::steady_clock::now() - update_edit_ > std::chrono::milliseconds(450)) {
+		update_edit_pending_ = false;
+		LoadUpdate(update_text_);
+	}
 	if (game_job_ != nullptr && game_job_->done) {
 		game_     = game_job_->value;
 		game_job_ = nullptr;
 		LoadBanner();
 		store_ = StoreState::Unknown;
 		CheckStore(true);
+	}
+	if (update_job_ != nullptr && update_job_->done) {
+		update_     = update_job_->value;
+		update_job_ = nullptr;
 	}
 	if (store_job_ != nullptr && store_job_->done) {
 		store_     = store_job_->value;
@@ -1786,8 +1922,13 @@ void LauncherWindow::Poll() {
 		const auto chosen = Trim(picker_job_->value);
 		picker_job_       = nullptr;
 		if (!chosen.empty()) {
-			game_text_ = chosen;
-			LoadGame(chosen);
+			if (picker_update_) {
+				update_text_ = chosen;
+				LoadUpdate(chosen);
+			} else {
+				game_text_ = chosen;
+				LoadGame(chosen);
+			}
 		}
 	}
 	// (DLSS's runtime appears while the window is open: get-dlss-linux.sh ran in its terminal.)
@@ -1805,6 +1946,9 @@ void LauncherWindow::Poll() {
 // the built-in browser without one.
 void LauncherWindow::PickFolder(bool zar) {
 	if (picker_job_ != nullptr) return;
+	picker_update_            = false;
+	browser_extension_        = zar ? ".zar" : "";
+	browser_title_            = zar ? "dialog.zar" : "dialog.game";
 	const auto      current = Trim(game_text_);
 	std::error_code error;
 	fs::path        start = current.empty() ? fs::path() : fs::path(current);
@@ -1975,7 +2119,7 @@ void LauncherWindow::Modals() {
 	                           ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
 	                               ImGuiWindowFlags_NoMove)) {
 		ImGui::PushFont(serif_, 22.0f);
-		ImGui::TextUnformatted(T(browser_zar_ ? "dialog.zar" : "dialog.game"));
+		ImGui::TextUnformatted(T(browser_title_.c_str()));
 		ImGui::PopFont();
 		std::error_code error;
 		fs::path        dir(browser_path_);
@@ -2001,7 +2145,8 @@ void LauncherWindow::Modals() {
 			if (name.empty() || name[0] == '.') continue;
 			if (entry.is_directory(error))
 				dirs.push_back(entry.path());
-			else if (browser_zar_ && Lower(entry.path().extension().string()) == ".zar")
+			else if (browser_zar_ &&
+			         Lower(entry.path().extension().string()) == browser_extension_)
 				files.push_back(entry.path());
 		}
 		std::sort(dirs.begin(), dirs.end());
@@ -2020,8 +2165,13 @@ void LauncherWindow::Modals() {
 			                      ImGuiSelectableFlags_AllowDoubleClick)) {
 				browser_selected_ = path.string();
 				if (ImGui::IsMouseDoubleClicked(0)) {
-					game_text_ = browser_selected_;
-					LoadGame(game_text_);
+					if (picker_update_) {
+						update_text_ = browser_selected_;
+						LoadUpdate(update_text_);
+					} else {
+						game_text_ = browser_selected_;
+						LoadGame(game_text_);
+					}
 					ImGui::CloseCurrentPopup();
 				}
 			}
@@ -2037,8 +2187,13 @@ void LauncherWindow::Modals() {
 		ImGui::BeginDisabled(!can_choose);
 		if (ImGui::Button(T(browser_zar_ ? "picker.open" : "picker.choose"),
 		                  {200.0f * scale_, 0})) {
-			game_text_ = browser_zar_ ? browser_selected_ : dir.string();
-			LoadGame(game_text_);
+			if (picker_update_) {
+				update_text_ = browser_selected_;
+				LoadUpdate(update_text_);
+			} else {
+				game_text_ = browser_zar_ ? browser_selected_ : dir.string();
+				LoadGame(game_text_);
+			}
 			ImGui::CloseCurrentPopup();
 		}
 		ImGui::EndDisabled();

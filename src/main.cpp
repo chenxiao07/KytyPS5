@@ -121,9 +121,10 @@ static std::string GetBuildString() {
 
 static void PrintUsage() {
 	::printf("%s\n", GetBuildString().c_str());
-	::printf("kyty_emulator --game <dir|elf|zar> [options]\n\n");
+	::printf("kyty_emulator --game <dir|elf|zar|pkg> [options]\n\n");
 	::printf("Options:\n");
-	::printf("  --game <dir|elf|zar>                 Game directory, ELF, or ZArchive (.zar) to load.\n");
+	::printf("  --game <dir|elf|zar|pkg>             Game directory, ELF, ZArchive (.zar), or PS5 package (.pkg) to load.\n");
+	::printf("  --update <pkg>                       Optional PS5 update package streamed as an overlay.\n");
 	::printf("  --game-patch <json>                  ETAHen cheat file.\n");
 	::printf("  --screen-width <num>                 Window width. Default: 1280.\n");
 	::printf("  --screen-height <num>                Window height. Default: 720.\n");
@@ -289,10 +290,10 @@ static bool ParseArgs(int argc, char* argv[], RunOptions& options, bool& show_he
 				options.app0_dir = value;
 				options.elf      = "/app0/eboot.bin";
 			} else if (Common::IsSupportedArchive(value) && Common::File::IsFileExisting(value)) {
-				// A game folder packed into a ZArchive: mounted read-only, read without extracting it.
+				// A game folder packed into a ZArchive or PS5 package: mounted read-only, read without extracting it.
 				const auto root = Common::MakeArchivePath(value);
 				if (!Common::File::IsFileExisting(root / "eboot.bin")) {
-					::printf("Not a game archive (no eboot.bin at its root, or not a ZArchive): %s\n", value.c_str());
+					::printf("Not a game archive (no eboot.bin at its root, or unsupported archive): %s\n", value.c_str());
 					return false;
 				}
 				options.app0_dir = root;
@@ -304,9 +305,21 @@ static bool ParseArgs(int argc, char* argv[], RunOptions& options, bool& show_he
 				}
 				options.elf = "/app0/" + Common::FilenameWithoutDirectory(value);
 			} else {
-				::printf("--game must point to an existing directory, ELF, or .zar: %s\n", value.c_str());
+				::printf("--game must point to an existing directory, ELF, .zar or .pkg: %s\n", value.c_str());
 				return false;
 			}
+		} else if (arg == "--update") {
+			if (!options.update_pkg.empty()) {
+				::printf("--update can only be specified once\n");
+				return false;
+			}
+			value = Common::FixFilenameSlash(value);
+			const auto path = Common::PathFromUtf8(value);
+			if (!Common::File::IsFileExisting(path)) {
+				::printf("--update must point to an existing file: %s\n", value.c_str());
+				return false;
+			}
+			options.update_pkg = path;
 		} else if (arg == "--game-patch") {
 			if (!options.game_patch.empty()) {
 				::printf("--game-patch can only be specified once\n");
