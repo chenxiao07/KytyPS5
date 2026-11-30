@@ -12,7 +12,7 @@ namespace KytyLauncher {
 sealed class Settings {
 	// The defaults launcher.ps1 had (its order is the file's order); ui_language is this launcher's own.
 	static readonly object[][] Defaults = {
-		new object[] {"game", ""}, new object[] {"resolution", "2560x1440"}, new object[] {"fullscreen", false},
+		new object[] {"game", ""}, new object[] {"update", ""}, new object[] {"resolution", "2560x1440"}, new object[] {"fullscreen", false},
 		new object[] {"aspect", true}, new object[] {"language", 1}, new object[] {"redzone", true},
 		new object[] {"cheats", false}, new object[] {"ecores", false}, new object[] {"fps120", false},
 		new object[] {"render", 1440}, new object[] {"ratio", "16:9"}, new object[] {"quality", "standard"},

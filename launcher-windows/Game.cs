@@ -37,7 +37,7 @@ sealed class GameInfo {
 				}
 				var icon = System.IO.Path.Combine(info.Path, "sce_sys", "icon0.png");
 				if (File.Exists(icon)) info.Icon = icon;
-			} else if (File.Exists(info.Path) && info.Path.EndsWith(".zar", StringComparison.OrdinalIgnoreCase) && tool != null) {
+			} else if (IsArchive(info.Path) && tool != null) {
 				// The precompile program copies param.json out of the archive (launcher.ps1's Read-GameParam).
 				var copy = System.IO.Path.GetTempFileName();
 				try {
@@ -58,7 +58,35 @@ sealed class GameInfo {
 			var names = language.Length != 0 && localized.ContainsKey(language) ? localized[language] as Dictionary<string, object> : null;
 			if (names != null) info.Name = Text(names, "titleName");
 		}
+		// An archive's own art is copied out once, into the same small cache the Linux launcher uses.
+		if (info.Picture == null && IsArchive(info.Path) && tool != null && info.TitleId.Length != 0) {
+			try {
+				var cache = System.IO.Path.Combine(root, "_PipelineCache", "launcher-metadata");
+				Directory.CreateDirectory(cache);
+				foreach (var name in new[] { "pic0.png", "pic1.png" }) {
+					var picture = System.IO.Path.Combine(cache, info.TitleId + "-" + name);
+					if (!File.Exists(picture))
+						RunHidden(tool, "--game \"" + info.Path + "\" --extract \"sce_sys/" + name + "\" \"" + picture + "\"", root, 15000);
+					if (File.Exists(picture)) {
+						info.Picture = picture;
+						break;
+					}
+				}
+				var icon = System.IO.Path.Combine(cache, info.TitleId + "-icon0.png");
+				if (!File.Exists(icon))
+					RunHidden(tool, "--game \"" + info.Path + "\" --extract \"sce_sys/icon0.png\" \"" + icon + "\"", root, 15000);
+				if (File.Exists(icon)) info.Icon = icon;
+			} catch (Exception) {
+			}
+		}
 		return info;
+	}
+
+	static bool IsArchive(string path) {
+		if (!File.Exists(path)) return false;
+		var extension = System.IO.Path.GetExtension(path);
+		return string.Equals(extension, ".zar", StringComparison.OrdinalIgnoreCase) ||
+		       string.Equals(extension, ".pkg", StringComparison.OrdinalIgnoreCase);
 	}
 
 	static Dictionary<string, object> Parse(string json) {
