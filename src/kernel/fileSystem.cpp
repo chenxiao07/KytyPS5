@@ -724,10 +724,11 @@ int64_t KYTY_SYSV_ABI KernelRead(int d, void* buf, size_t nbytes) {
 
 	bool       is_invalid = file->f.IsInvalid();
 	const auto bytes_read = ReadIntoGuest(file->f, buf, static_cast<uint32_t>(nbytes));
+	const bool read_failed = file->f.HasReadError();
 
 	file->mutex.Unlock();
 
-	if (is_invalid) {
+	if (is_invalid || read_failed) {
 		LOGF("\tfile is invalid\n");
 		return KERNEL_ERROR_EIO;
 	}
@@ -845,11 +846,12 @@ int64_t KYTY_SYSV_ABI KernelPread(int d, void* buf, size_t nbytes, int64_t offse
 	auto       pos        = file->f.Tell();
 	file->f.Seek(offset);
 	const auto bytes_read = ReadIntoGuest(file->f, buf, static_cast<uint32_t>(nbytes));
+	const bool read_failed = file->f.HasReadError();
 	file->f.Seek(pos);
 
 	file->mutex.Unlock();
 
-	if (is_invalid) {
+	if (is_invalid || read_failed) {
 		LOGF("\tfile is invalid\n");
 		return KERNEL_ERROR_EIO;
 	}

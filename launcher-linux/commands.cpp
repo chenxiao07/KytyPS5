@@ -262,6 +262,9 @@ Launch Commands::Play(const GameInfo& game, bool direct) const {
 		const auto patch = game.CheatFile(context_.root);
 		if (!patch.empty()) options.push_back({"--game-patch", patch.string()});
 	}
+	// The update FPKG mounted over the base (the emulator validates the titles again).
+	if (!S().Str("update").empty())
+		options.push_back({"--update", S().Str("update")});
 	const bool dlss = Dlss();
 	// The upscaler's own render height (a chosen height is always passed: without one the game
 	// follows the window); DLSS and FSR 3 share the PS5 Pro path's.
@@ -397,7 +400,7 @@ std::string Commands::ApplyKeyboardPrompts() const {
 		if (enabled) layout = KeyboardLayout::Read(S());
 		KeyboardPrompts::Game game;
 		game.path = S().Str("game");
-		// (A game folder's param.json is a local read; a ZArchive is not read at all: it is refused.)
+		// (A game folder's param.json is a local read; an archive is not read at all: it is refused.)
 		std::error_code error;
 		if (!game.path.empty() && fs::is_directory(game.path, error)) {
 			const auto info = GameInfo::Read(game.path, {}, context_.root);

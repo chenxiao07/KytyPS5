@@ -493,6 +493,14 @@ if (KYTY_CLANG_CL)
 	set_source_files_properties(${kyty_emulator_src} PROPERTIES COMPILE_FLAGS "-Wno-pragma-pack -Wno-deprecated-declarations -D_TIMESPEC_DEFINED")
 endif()
 
+# emulator.cpp includes pkg headers whose inline PkgFail() throws, so it needs exceptions even
+# though the project otherwise builds with -fno-exceptions.
+if(KYTY_CLANG_CL OR MSVC)
+	set_source_files_properties("${KYTY_SOURCE_DIR}/emulator.cpp" PROPERTIES COMPILE_OPTIONS "/EHsc")
+else()
+	set_source_files_properties("${KYTY_SOURCE_DIR}/emulator.cpp" PROPERTIES COMPILE_OPTIONS "-fexceptions")
+endif()
+
 set(kyty_emulator_link_libraries common Vulkan::Headers spirv-tools-opt spirv-tools SDL2-static imgui xxhash FFmpeg::ffmpeg fmt::fmt nlohmann_json::nlohmann_json LibAtrac9 kyty_git_version Zydis::Zydis xbyak::xbyak opus libzstd_static)
 # Linux and Windows: AMD FidelityFX FSR 3 built from source (3rdparty/fidelityfx) for KYTY_UPSCALER=fsr
 # (src/local/fsr-native.h); Windows' FSR frame generation loads AMD's runtime instead (frame-gen.cpp).
@@ -632,6 +640,28 @@ add_executable(archive_file_tests EXCLUDE_FROM_ALL
 )
 target_link_libraries(archive_file_tests common ZArchive::zarchive)
 target_include_directories(archive_file_tests PRIVATE ${inc_headers})
+
+add_executable(pkg_format_tests EXCLUDE_FROM_ALL
+	"${KYTY_TESTS_DIR}/PkgFormatTests.cpp"
+)
+target_link_libraries(pkg_format_tests common ZArchive::zarchive)
+target_include_directories(pkg_format_tests PRIVATE ${inc_headers})
+if(KYTY_CLANG_CL OR MSVC)
+	target_compile_options(pkg_format_tests PRIVATE /EHsc)
+else()
+	target_compile_options(pkg_format_tests PRIVATE -fexceptions)
+endif()
+
+add_executable(pkg_kraken_tests EXCLUDE_FROM_ALL
+	"${KYTY_TESTS_DIR}/KrakenUnitTests.cpp"
+)
+target_link_libraries(pkg_kraken_tests common ZArchive::zarchive)
+target_include_directories(pkg_kraken_tests PRIVATE ${inc_headers})
+if(KYTY_CLANG_CL OR MSVC)
+	target_compile_options(pkg_kraken_tests PRIVATE /EHsc)
+else()
+	target_compile_options(pkg_kraken_tests PRIVATE -fexceptions)
+endif()
 
 add_executable(demons_souls_copy_tests EXCLUDE_FROM_ALL
 	"${KYTY_TESTS_DIR}/DemonsSoulsCopyTests.cpp")
@@ -803,6 +833,8 @@ if(BUILD_TESTING)
 	add_test(NAME memory_tracker COMMAND $<TARGET_FILE:memory_tracker_tests>)
 	add_test(NAME page_manager COMMAND $<TARGET_FILE:page_manager_tests>)
 	add_test(NAME archive_file COMMAND $<TARGET_FILE:archive_file_tests>)
+	add_test(NAME pkg_format COMMAND $<TARGET_FILE:pkg_format_tests>)
+	add_test(NAME pkg_kraken COMMAND $<TARGET_FILE:pkg_kraken_tests>)
 	add_test(NAME demons_souls_copy COMMAND $<TARGET_FILE:demons_souls_copy_tests>)
 	add_test(NAME demons_souls_idle COMMAND $<TARGET_FILE:demons_souls_idle_tests>)
 	add_test(NAME page_protection_table COMMAND $<TARGET_FILE:page_protection_table_tests>)
@@ -882,6 +914,8 @@ if(BUILD_TESTING)
 		memory_tracker_tests
 		page_manager_tests
 		archive_file_tests
+		pkg_format_tests
+		pkg_kraken_tests
 		demons_souls_copy_tests
 		demons_souls_idle_tests
 		page_protection_table_tests

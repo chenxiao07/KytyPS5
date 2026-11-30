@@ -83,6 +83,7 @@ private:
 
 	// State.
 	void LoadGame(const std::string& path);
+	void LoadUpdate(const std::string& path);
 	void CheckStore(bool force);
 	void LoadBanner();
 	void Changed();
@@ -90,6 +91,7 @@ private:
 	void StartInTerminal(const Launch& launch);
 	void Message(const std::string& text);
 	void PickFolder(bool zar);
+	void PickPackage(bool update);
 	void OpenCheats();
 
 	// The Graphics page's rules (launcher-windows MainWindow: SelectRenderHeight,
@@ -131,6 +133,13 @@ private:
 	std::chrono::steady_clock::time_point game_edit_ {};
 	bool                                  game_edit_pending_ = false;
 	std::shared_ptr<Job<GameInfo>>        game_job_;
+
+	// The optional update FPKG mounted over the base.
+	GameInfo                              update_;
+	std::string                           update_text_;
+	std::chrono::steady_clock::time_point update_edit_ {};
+	bool                                  update_edit_pending_ = false;
+	std::shared_ptr<Job<GameInfo>>        update_job_;
 	SDL_Texture*                          banner_   = nullptr;
 	int                                   banner_w_ = 0, banner_h_ = 0;
 
@@ -153,7 +162,10 @@ private:
 	bool                              message_open_ = false;
 	std::shared_ptr<Job<std::string>> picker_job_;
 	bool        browser_open_ = false; // the built-in folder browser (no zenity or kdialog)
-	bool        browser_zar_  = false;
+	bool        browser_zar_  = false; // file picker instead of folder picker
+	std::string browser_extension_ = ".zar";
+	std::string browser_title_ = "dialog.zar";
+	bool        picker_update_ = false;
 	std::string browser_path_;
 	std::string browser_selected_;
 	fs::path    cheat_path_;

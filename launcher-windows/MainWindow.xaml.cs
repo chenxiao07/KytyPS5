@@ -55,7 +55,10 @@ partial class MainWindow : Window {
 	readonly Commands commands;
 	readonly List<FrameworkElement> pages = new List<FrameworkElement>();
 	readonly DispatcherTimer gameTimer;
+	readonly DispatcherTimer updateTimer;
 	GameInfo game = new GameInfo();
+	GameInfo update = new GameInfo();
+	bool updateLoading;
 	StoreState storeState = StoreState.Unknown;
 	Task<StoreState> storeTask;
 	DateTime storeCheckedAt = DateTime.MinValue;
@@ -65,7 +68,7 @@ partial class MainWindow : Window {
 	int renderWanted;   // the height last chosen for the upscaler shown
 	int pageIndex;
 
-	TextBox gamePath, extraArgs;
+	TextBox gamePath, updatePath, extraArgs;
 	ComboBox resolution, ratio, render, upscaler, dlssModel, sharpness, output, quality, frameGen, language, audioOutput, hud, uiLanguage, gpu;
 	// The Sharpening row's value for each upscaler ("0" to "0.9"), and the upscaler whose value it shows.
 	string dlssSharpness = "0", fsrSharpness = "0.6", sharpnessShown = "";
@@ -96,6 +99,11 @@ partial class MainWindow : Window {
 		gameTimer.Tick += (s, e) => {
 			gameTimer.Stop();
 			LoadGame(gamePath.Text.Trim());
+		};
+		updateTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(450) };
+		updateTimer.Tick += (s, e) => {
+			updateTimer.Stop();
+			LoadUpdate(updatePath.Text.Trim());
 		};
 		Nav.SelectionChanged += (s, e) => ShowPage(Nav.SelectedIndex);
 		PlayButton.Click += (s, e) => Play();
@@ -137,6 +145,7 @@ partial class MainWindow : Window {
 		Nav.SelectedIndex = Math.Max(0, Math.Min(pageIndex, pages.Count - 1));
 		ShowPage(Nav.SelectedIndex);
 		LoadGame(S.Str("game"));
+		LoadUpdate(S.Str("update"));
 		UpdateSummary();
 	}
 
@@ -283,9 +292,22 @@ partial class MainWindow : Window {
 		var browse = FlatButton("button.folder", (s, e) => BrowseGame());
 		var browseZar = FlatButton("button.zar", (s, e) => BrowseZar());
 		browseZar.Margin = new Thickness(8, 0, 0, 0);
+		var browsePkg = FlatButton("button.pkg", (s, e) => BrowsePkg());
+		browsePkg.Margin = new Thickness(8, 0, 0, 0);
+		updatePath = new TextBox { Text = S.Str("update"), Margin = new Thickness(0, 8, 0, 8) };
+		updatePath.TextChanged += (s, e) => {
+			if (building) return;
+			updateTimer.Stop();
+			updateTimer.Start();
+		};
+		var browseUpdate = FlatButton("button.update", (s, e) => BrowseUpdate());
+		var clearUpdate = FlatButton("button.updateClear", (s, e) => { updatePath.Text = ""; ApplyUpdate(new GameInfo()); S.Set("update", ""); });
+		clearUpdate.Margin = new Thickness(8, 0, 0, 0);
 		var gameCard = new Border { Style = Res<Style>("Card") };
 		gameCard.Child = Stack(new TextBlock { Text = T("play.gamebox"), Style = Res<Style>("SectionTitle"), Margin = new Thickness(0, 0, 0, 10) },
-			gamePath, Horizontal(browse, browseZar));
+			gamePath, Horizontal(browse, browseZar, browsePkg),
+			new TextBlock { Text = T("update.label"), Foreground = Res<Brush>("TextDimBrush"), Margin = new Thickness(0, 4, 0, 0) },
+			updatePath, Horizontal(browseUpdate, clearUpdate));
 		currentSettings = new Grid();
 		currentSettings.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 		currentSettings.ColumnDefinitions.Add(new ColumnDefinition());
@@ -322,11 +344,25 @@ partial class MainWindow : Window {
 		if (dialog.ShowDialog(this) == true) gamePath.Text = dialog.FileName;
 	}
 
-	// The game at `path`: its name, art and checks (a .zar's param.json comes from the precompile program, off this thread).
+	void BrowsePkg() {
+		var current = gamePath.Text.Trim();
+		var dialog = new Microsoft.Win32.OpenFileDialog { Title = T("dialog.pkg"), Filter = "PS5 package (*.pkg)|*.pkg" };
+		if (File.Exists(current)) dialog.InitialDirectory = Path.GetDirectoryName(current);
+		if (dialog.ShowDialog(this) == true) gamePath.Text = dialog.FileName;
+	}
+
+	void BrowseUpdate() {
+		var current = updatePath.Text.Trim();
+		var dialog = new Microsoft.Win32.OpenFileDialog { Title = T("dialog.update"), Filter = "PS5 update package (*.pkg)|*.pkg" };
+		if (File.Exists(current)) dialog.InitialDirectory = Path.GetDirectoryName(current);
+		if (dialog.ShowDialog(this) == true) updatePath.Text = dialog.FileName;
+	}
+
+	// The game at `path`: its name, art and checks (an archive's param.json comes from the precompile program, off this thread).
 	void LoadGame(string path) {
 		if (!building && path != S.Str("game")) Changed();
-		var zar = path.EndsWith(".zar", StringComparison.OrdinalIgnoreCase) && File.Exists(path);
-		if (!zar) {
+		var archive = (path.EndsWith(".zar", StringComparison.OrdinalIgnoreCase) || path.EndsWith(".pkg", StringComparison.OrdinalIgnoreCase)) && File.Exists(path);
+		if (!archive) {
 			ApplyGame(GameInfo.Read(path, context.PrecompileTool, context.Root));
 			return;
 		}
@@ -357,8 +393,34 @@ partial class MainWindow : Window {
 			}
 		}
 		UpdateCheatState();
+		UpdateSummary();
 		storeTask = null;
 		CheckStore(true);
+	}
+
+	void LoadUpdate(string path) {
+		path = (path ?? "").Trim();
+		if (!building && path != S.Str("update")) Changed();
+		updateLoading = false;
+		update = new GameInfo { Path = path };
+		if (path.Length == 0) {
+			ApplyUpdate(update);
+			return;
+		}
+		updateLoading = true;
+		UpdateChecks();
+		UpdateSummary();
+		var tool = context.PrecompileTool;
+		Task.Run(() => GameInfo.Read(path, tool, context.Root)).ContinueWith(task => Dispatcher.BeginInvoke(new Action(() => {
+			if (updatePath != null && updatePath.Text.Trim() == path) ApplyUpdate(task.Result);
+		})));
+	}
+
+	void ApplyUpdate(GameInfo info) {
+		update = info;
+		updateLoading = false;
+		UpdateChecks();
+		UpdateSummary();
 	}
 
 	// The precompiled shaders' state, asked of the precompile program (at most every 30 s: also when the window comes back
@@ -403,6 +465,13 @@ partial class MainWindow : Window {
 		var path = gamePath == null ? S.Str("game") : gamePath.Text.Trim();
 		if (game.Found) AddCheck(Mark.Good, F("game.ok", game.Name.Length != 0 ? game.Name : game.TitleId, game.TitleId, game.Version));
 		else AddCheck(Mark.Bad, T(path.Length == 0 ? "game.none" : "game.bad"));
+		if (updatePath != null && updatePath.Text.Trim().Length != 0) {
+			if (updateLoading) AddCheck(Mark.Busy, T("update.loading"));
+			else if (!update.Found) AddCheck(Mark.Bad, T("update.bad"));
+			else if (game.Found && game.TitleId.Length != 0 && update.TitleId != game.TitleId)
+				AddCheck(Mark.Bad, F("update.mismatch", update.TitleId, game.TitleId));
+			else AddCheck(Mark.Good, F("update.ok", update.Name.Length != 0 ? update.Name : update.TitleId, update.TitleId, update.Version));
+		}
 		var gpu = context.Gpus.FirstOrDefault();
 		if (gpu == null) AddCheck(Mark.Warn, T("gpu.none"));
 		else if (gpu.Memory > 0) AddCheck(Mark.Good, F("gpu.ok", gpu.Name, Math.Round(gpu.Memory / 1073741824.0)));
@@ -990,6 +1059,7 @@ partial class MainWindow : Window {
 	void ReadForm() {
 		if (gamePath == null || render == null) return;
 		S.Set("game", gamePath.Text.Trim());
+		if (updatePath != null) S.Set("update", updatePath.Text.Trim());
 		if (extraArgs != null) S.Set("extra_args", extraArgs.Text.Trim());
 		var res = Value(resolution) as string;
 		if (res != null) S.Set("resolution", res);
@@ -1081,14 +1151,16 @@ partial class MainWindow : Window {
 		if (currentSettings == null) return;
 		currentSettings.Children.Clear();
 		currentSettings.RowDefinitions.Clear();
-		var lines = new[] {
+		var lines = new List<string[]> {
 			new[] { T("nav.display"), F(S.Bool("fullscreen") ? "summary.fullscreen" : "summary.window", res) + "  ·  " + S.Str("ratio") },
 			new[] { "3D", F("summary.render", height) + "  ·  " + upscaledBy },
 			new[] { T("graphics.fg"), frameGeneration },
 			new[] { T("quality"), T(qualityKey) },
 			new[] { T("summary.options"), options.Count == 0 ? "—" : string.Join("  ·  ", options) },
 		};
-		for (int i = 0; i < lines.Length; i++) {
+		if (updatePath != null && updatePath.Text.Trim().Length != 0)
+			lines.Add(new[] { T("summary.update"), updateLoading ? T("update.loading") : update.Found ? update.Version : T("update.bad") });
+		for (int i = 0; i < lines.Count; i++) {
 			currentSettings.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
 			var label = new TextBlock { Text = lines[i][0], Foreground = Res<Brush>("TextDimBrush"), Margin = new Thickness(0, 4, 18, 4) };
 			var value = new TextBlock { Text = lines[i][1], Foreground = Res<Brush>("TextBrush"), Margin = new Thickness(0, 4, 0, 4), TextWrapping = TextWrapping.Wrap };
@@ -1102,6 +1174,20 @@ partial class MainWindow : Window {
 
 	void Play() {
 		ReadForm();
+		if (updatePath != null && updatePath.Text.Trim().Length != 0) {
+			if (updateLoading || update.Path != updatePath.Text.Trim()) {
+				MessageBox.Show(this, T("update.loading"), T("error.title"), MessageBoxButton.OK, MessageBoxImage.Warning);
+				return;
+			}
+			if (!update.Found) {
+				MessageBox.Show(this, T("update.bad"), T("error.title"), MessageBoxButton.OK, MessageBoxImage.Warning);
+				return;
+			}
+			if (game.Found && game.TitleId.Length != 0 && update.TitleId != game.TitleId) {
+				MessageBox.Show(this, F("update.mismatch", update.TitleId, game.TitleId), T("error.title"), MessageBoxButton.OK, MessageBoxImage.Warning);
+				return;
+			}
+		}
 		Process process;
 		try {
 			process = commands.StartPlay();

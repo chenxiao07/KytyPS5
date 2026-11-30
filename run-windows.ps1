@@ -73,6 +73,7 @@ param(
 	[string]$Config = $(@("$PSScriptRoot\launch.json", "$PSScriptRoot\run-windows.json") | Where-Object { Test-Path $_ } |
 	                    Select-Object -First 1),
 	[string]$Game = '',
+	[string]$Update = '',
 	[string]$Exe = $(if (Test-Path "$PSScriptRoot\kyty_emulator.exe") { "$PSScriptRoot\kyty_emulator.exe" } else { "$PSScriptRoot\_Build\windows\kyty_emulator.exe" }),
 	[int]$Width = 0,
 	[int]$Height = 0,
@@ -147,17 +148,17 @@ function Show-Choice([string]$message, [string[]]$choices, [string]$checkbox = '
 	return $form.Tag, $check.Checked
 }
 
-# A game: its folder (eboot.bin and sce_sys) or the folder packed into a ZArchive (a .zar file, read by the emulator
-# without extracting it).
+# A game: its folder (eboot.bin and sce_sys), or the folder packed into a ZArchive (.zar) or PS5 FPKG (.pkg), read by
+# the emulator without extracting it.
 function Test-Game([string]$game) {
-	$game -and ((Test-Path -LiteralPath "$game\eboot.bin") -or ($game -match '\.zar$' -and (Test-Path -LiteralPath $game -PathType Leaf)))
+	$game -and ((Test-Path -LiteralPath "$game\eboot.bin") -or ($game -match '\.(zar|pkg)$' -and (Test-Path -LiteralPath $game -PathType Leaf)))
 }
-# The game's sce_sys\param.json (its title and version): a .zar's is copied out by the precompile program.
+# The game's sce_sys\param.json (its title and version): an archive's is copied out by the precompile program.
 function Read-GameParam([string]$game) {
 	if (!$game) { return $null }
 	if (Test-Path -LiteralPath "$game\sce_sys\param.json") { return Get-Content -LiteralPath "$game\sce_sys\param.json" -Raw -Encoding UTF8 | ConvertFrom-Json }
 	$tool = Join-Path (Split-Path $Exe) 'kyty_shader_precompile.exe'
-	if ($game -notmatch '\.zar$' -or !(Test-Path -LiteralPath $game -PathType Leaf) -or !(Test-Path $tool)) { return $null }
+	if ($game -notmatch '\.(zar|pkg)$' -or !(Test-Path -LiteralPath $game -PathType Leaf) -or !(Test-Path $tool)) { return $null }
 	$copy = [IO.Path]::GetTempFileName()
 	try {
 		& $tool --game $game --param $copy 2>$null | Out-Null
@@ -210,7 +211,7 @@ if (!$remember -and !(Test-Game $Game)) {
 	$dialog = New-Object System.Windows.Forms.FolderBrowserDialog -Property @{ Description = 'Choose the game folder (the one with eboot.bin and sce_sys)' }
 	if ($dialog.ShowDialog() -eq 'OK') { $Game = $dialog.SelectedPath; $remember = $true }
 }
-if (!(Test-Game $Game)) { throw "no eboot.bin in $Game (nor a .zar archive)" }
+if (!(Test-Game $Game)) { throw "no eboot.bin in $Game (nor a .zar or .pkg archive)" }
 if ($remember) { Set-Content $gameFile $Game -Encoding UTF8 }
 # Its title and version (sce_sys\param.json): the emulator is tested with one of them.
 $testedVersions = @('PPSA01341 01.007.000', 'PPSA01341 01.005.000')
@@ -219,6 +220,15 @@ $titleId = if ($param) { $param.titleId } else { '' }
 $version = if ($param) { "$titleId $($param.contentVersion)" } else { 'unknown' }
 $titleName = if ($param) { $param.localizedParameters.($param.localizedParameters.defaultLanguage).titleName }
 $tested = $testedVersions -contains $version
+# An update FPKG must name the same title as the base; the emulator checks this again.
+if ($Update) {
+	if (!(Test-Path -LiteralPath $Update -PathType Leaf)) { throw "no update package: $Update" }
+	$updateParam = Read-GameParam $Update
+	if (!$updateParam) { throw "no sce_sys\param.json in $Update" }
+	if ($titleId -and $updateParam.titleId -ne $titleId) {
+		throw "update title '$($updateParam.titleId)' does not match the game's title '$titleId'"
+	}
+}
 
 $launch = Get-Content $Config -Raw | ConvertFrom-Json
 
@@ -461,7 +471,9 @@ if ('KYTY_RECORDING_CPUS', 'KYTY_RENDER_CPUS' | Where-Object { $environment[$_] 
 	}
 }
 
-$quoted = @('--game', "`"$Game`"") + ($options | ForEach-Object { if ($_ -match '\s') { "`"$_`"" } else { $_ } })
+$quoted = @('--game', "`"$Game`"")
+if ($Update) { $quoted += @('--update', "`"$Update`"") }
+$quoted += ($options | ForEach-Object { if ($_ -match '\s') { "`"$_`"" } else { $_ } })
 $logDir = if (Test-Path "$PSScriptRoot\_Build") { "$PSScriptRoot\_Build\run-logs" } else { "$PSScriptRoot\logs" }
 $stamp = Get-Date -Format 'yyyyMMdd-HHmmss-fff'
 Write-Host "game:     $(if ($titleName) { "$titleName, " })$version$(if (!$tested) { " (untested: the emulator is tested with $($testedVersions -join ' and '))" })"

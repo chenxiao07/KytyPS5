@@ -1,4 +1,7 @@
 #include "common/archive.h"
+#include "common/archiveReader.h"
+#include "common/pkg/overlayIdentity.h"
+#include "common/pkg/pkgImageReader.h"
 
 #include "common/stringUtils.h"
 
@@ -21,25 +24,6 @@
 #endif
 
 namespace Common {
-
-// Backends expose immutable metadata and offset-based reads. Cursor management, path routing,
-// reader lifetime and the host-stack worker are shared by every archive format.
-class ArchiveReader {
-public:
-	struct Entry {
-		uint64_t id;
-		uint64_t size;
-		bool     is_file;
-	};
-
-	// Reads on different lanes run in parallel (each lane its own stream and block cache), those on one lane in turn.
-	static constexpr uint32_t Lanes = 4;
-
-	virtual ~ArchiveReader()                                          = default;
-	virtual std::optional<Entry>        Find(std::string_view member) = 0;
-	virtual std::vector<File::DirEntry> List(std::string_view member) = 0;
-	virtual uint64_t Read(uint32_t lane, uint64_t id, uint64_t offset, uint32_t size, void* data) = 0;
-};
 
 namespace {
 
@@ -103,12 +87,20 @@ std::shared_ptr<ArchiveReader> OpenZArchive(const std::filesystem::path& path) {
 	return reader ? std::make_shared<ZArchiveReaderBackend>(path, std::move(reader)) : nullptr;
 }
 
+std::shared_ptr<ArchiveReader> OpenPkgArchive(const std::filesystem::path& path) {
+	try {
+		return Pkg::PkgImageReader::OpenArchivePath(path);
+	} catch (...) {
+		return nullptr;
+	}
+}
+
 struct ArchiveFormat {
 	std::string_view extension;
 	std::shared_ptr<ArchiveReader> (*open)(const std::filesystem::path&);
 };
 
-constexpr ArchiveFormat Formats[] = {{".zar", OpenZArchive}};
+constexpr ArchiveFormat Formats[] = {{".zar", OpenZArchive}, {".pkg", OpenPkgArchive}};
 using NativeView                  = std::basic_string_view<std::filesystem::path::value_type>;
 
 const ArchiveFormat* FindFormat(NativeView path) {
@@ -131,8 +123,15 @@ size_t FindMarker(NativeView path) {
 	// nothing.
 	for (auto marker = path.find('!'); marker != NativeView::npos;
 	     marker      = path.find('!', marker + 1)) {
-		if ((marker + 1 == path.size() || path[marker + 1] == '/' || path[marker + 1] == '\\') &&
-		    FindFormat(path.substr(0, marker)) != nullptr) {
+		if (!(marker + 1 == path.size() || path[marker + 1] == '/' || path[marker + 1] == '\\')) {
+			continue;
+		}
+		if (FindFormat(path.substr(0, marker)) != nullptr) {
+			return marker;
+		}
+		// Virtual overlay roots look like "overlay::<hex>!".
+		std::filesystem::path prefix(path.substr(0, marker));
+		if (Pkg::OverlayIdentity::IsOverlayPath(prefix.concat("!"))) {
 			return marker;
 		}
 	}
@@ -195,7 +194,8 @@ public:
 	}
 
 	// Reads [offset, offset + size) of the member into `data` (copied on this thread): the bytes read.
-	uint32_t Read(ArchiveReader& reader, uint64_t id, uint64_t offset, uint32_t size, uint8_t* data) {
+	uint32_t Read(ArchiveReader& reader, uint64_t id, uint64_t offset, uint32_t size, uint8_t* data,
+	              bool* error) {
 		const uint32_t chunks = static_cast<uint32_t>((uint64_t {size} + chunk_size - 1) / chunk_size);
 		const uint32_t slots  = std::min(window, chunks);
 		// One chunk in this thread's buffer (at most a chunk), more in a window of the shared pool (TakeWindow): a buffer
@@ -244,8 +244,15 @@ public:
 				const auto got = std::min<uint64_t>(request.result, request.size);
 				std::memcpy(data + read, request.data, got);
 				read += static_cast<uint32_t>(got);
-				// A short chunk ends the read (the file's end, or a block that cannot be read).
-				ended = got < request.size;
+				if (request.error) {
+					if (error != nullptr) {
+						*error = true;
+					}
+					ended = true;
+				} else {
+					// A short chunk ends the read (the file's end, or a block that cannot be read).
+					ended = got < request.size;
+				}
 			}
 			if (!ended && submitted < chunks) {
 				submit(submitted++);
@@ -301,6 +308,7 @@ private:
 		uint8_t*       data   = nullptr;
 		Request*       next   = nullptr;
 		uint64_t       result = 0;
+		bool           error  = false;
 		bool           done   = false;
 	};
 
@@ -347,10 +355,25 @@ private:
 					queue.last = nullptr;
 				}
 			}
-			const auto result = request->reader->Read(lane, request->id, request->offset, request->size, request->data);
+			uint64_t result = 0;
+			bool     failed = false;
+			try {
+				result = request->reader->Read(lane, request->id, request->offset, request->size, request->data);
+			} catch (...) {
+				result = 0;
+				failed = true;
+			}
+			if (!failed) {
+				try {
+					failed = request->reader->HasError();
+				} catch (...) {
+					failed = true;
+				}
+			}
 			auto*      batch  = request->batch;
 			std::lock_guard lock(batch->mutex);
 			request->result = result;
+			request->error  = failed;
 			request->done   = true;
 			// Notify before releasing the mutex: the waiting caller owns the condition variable.
 			batch->ready.notify_all();
@@ -368,6 +391,7 @@ struct ArchiveFile::Private {
 	std::shared_ptr<ArchiveReader> reader;
 	ArchiveReader::Entry           entry;
 	uint64_t                       position = 0;
+	mutable bool                   error    = false;
 };
 
 ArchiveFile::ArchiveFile(std::unique_ptr<Private> p): m_p(std::move(p)) {}
@@ -392,7 +416,12 @@ void ArchiveFile::Read(void* data, uint32_t size, uint32_t* bytes_read) {
 	}
 }
 
+bool ArchiveFile::HasError() const {
+	return m_p->error;
+}
+
 uint32_t ArchiveFile::ReadAt(uint64_t offset, void* data, uint32_t size) const {
+	m_p->error = false;
 #if defined(KYTY_ARCHIVE_PTHREAD_CANCELLATION)
 	// A pending cancellation must not destroy the waiting request or its TLS buffer while the
 	// worker still uses them. Restore the caller's state only after the copy is complete.
@@ -402,7 +431,8 @@ uint32_t ArchiveFile::ReadAt(uint64_t offset, void* data, uint32_t size) const {
 	uint32_t read = 0;
 	if (data != nullptr && size != 0 && offset < Size()) {
 		const auto requested = static_cast<uint32_t>(std::min<uint64_t>(size, Size() - offset));
-		read = ArchiveIo::Instance().Read(*m_p->reader, m_p->entry.id, offset, requested, static_cast<uint8_t*>(data));
+		read = ArchiveIo::Instance().Read(*m_p->reader, m_p->entry.id, offset, requested,
+		                                  static_cast<uint8_t*>(data), &m_p->error);
 	}
 #if defined(KYTY_ARCHIVE_PTHREAD_CANCELLATION)
 	pthread_setcancelstate(cancellation_state, nullptr);
@@ -418,10 +448,16 @@ std::filesystem::path MakeArchivePath(const std::filesystem::path& archive,
 }
 
 bool IsSupportedArchive(const std::filesystem::path& path) {
+	if (Pkg::OverlayIdentity::IsOverlayPath(path)) {
+		return true;
+	}
 	return FindFormat(path.native()) != nullptr;
 }
 
 bool IsArchivePath(const std::filesystem::path& path) {
+	if (Pkg::OverlayIdentity::IsOverlayPath(path)) {
+		return true;
+	}
 	return FindMarker(path.native()) != NativeView::npos;
 }
 
@@ -432,8 +468,17 @@ std::filesystem::path GetArchiveHostPath(const std::filesystem::path& path) {
 }
 
 std::shared_ptr<ArchiveReader> OpenArchive(const std::filesystem::path& path) {
-	const auto  archive = IsArchivePath(path) ? GetArchiveHostPath(path) : path;
-	const auto* format  = FindFormat(archive.native());
+	if (Pkg::OverlayIdentity::IsOverlayPath(path)) {
+		return Pkg::OverlayIdentity::LookupOverlay(
+		    Pkg::OverlayIdentity::OverlayFingerprint(path));
+	}
+	const auto archive = IsArchivePath(path) ? GetArchiveHostPath(path) : path;
+	// Overlays are process-local and keyed by fingerprint; they never touch disk.
+	if (Pkg::OverlayIdentity::IsOverlayPath(archive)) {
+		return Pkg::OverlayIdentity::LookupOverlay(
+		    Pkg::OverlayIdentity::OverlayFingerprint(archive));
+	}
+	const auto* format = FindFormat(archive.native());
 	if (format == nullptr) {
 		return {};
 	}

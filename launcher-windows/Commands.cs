@@ -197,6 +197,8 @@ sealed class Commands {
 		if (sets.Count != 0) arguments.AddRange(new[] { "-Set", string.Join(",", sets) });
 		var gamePath = S.Str("game");
 		if (gamePath.Length != 0) arguments.AddRange(new[] { "-Game", Quote(gamePath) });
+		var updatePath = S.Str("update");
+		if (updatePath.Length != 0) arguments.AddRange(new[] { "-Update", Quote(updatePath) });
 		// Their other options in place of the launcher's of the same name (run-windows.ps1 takes each once), else added.
 		foreach (var option in extra) {
 			if (IsSet(option.Key)) continue;

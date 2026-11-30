@@ -5,6 +5,8 @@ Dear ImGui on SDL2's renderer. Both are linked in statically (the emulator's own
 needs nothing installed beyond what the emulator needs. `build-linux.sh` builds it next to `kyty_emulator`, and the
 Linux package carries it.
 
+The game may be an extracted folder, a `.zar`, or a PS5 `.pkg` FPKG. A second `.pkg` can be selected as its update: it is mounted over the base as a read-only overlay, its title is checked against the base, and the launcher passes `--update` to the emulator. The selected base and update are saved in `launcher-settings.json`; the update can be replaced or cleared. Titles, title IDs, versions and (for packages) the icon are read from `sce_sys/param.json` and `sce_sys/pic0.png`/`pic1.png` through `kyty_shader_precompile`, without mounting the game in the window.
+
 It reads and writes `launcher-settings.json` next to `run_ds.sh`, with the Windows launcher's keys (unknown keys are kept),
 or in `$XDG_CONFIG_HOME/KytyPS5/` when that folder is read-only. PLAY starts `run_ds.sh` in a terminal window with
 the settings as the emulator's switches, its output also in `logs/<time>.log` (`_Build/run-logs/` in a build tree).

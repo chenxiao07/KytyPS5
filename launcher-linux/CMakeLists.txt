@@ -42,6 +42,15 @@ target_compile_options(kyty_launcher PRIVATE -fexceptions)
 find_package(Threads REQUIRED)
 target_link_libraries(kyty_launcher PRIVATE SDL2-static imgui nlohmann_json::nlohmann_json Vulkan::Headers Threads::Threads
 	${CMAKE_DL_LIBS})
+# A build-tree launcher starts games through tools/local/run_ds.sh, like a packaged install: copy the
+# script (and the precompile script) next to the executable so Play works without an install step.
+add_custom_command(TARGET kyty_launcher POST_BUILD
+	COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:kyty_launcher>/tools/local"
+	COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/../tools/local/run_ds.sh" "$<TARGET_FILE_DIR:kyty_launcher>/tools/local/run_ds.sh"
+	COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/../precompile-linux.sh" "$<TARGET_FILE_DIR:kyty_launcher>/precompile-linux.sh"
+	COMMAND chmod +x "$<TARGET_FILE_DIR:kyty_launcher>/tools/local/run_ds.sh" "$<TARGET_FILE_DIR:kyty_launcher>/precompile-linux.sh"
+	COMMENT "Copying the launcher's run scripts"
+	VERBATIM)
 set_target_properties(kyty_launcher PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
 # (No symbols in a release: a third of the size.)
 target_link_options(kyty_launcher PRIVATE $<$<CONFIG:Release>:-s>)

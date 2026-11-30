@@ -93,12 +93,12 @@ $Exe = "$runAs\kyty_emulator.exe"
 # (v20261017's copy in %TEMP%, no longer used.)
 Remove-Item -LiteralPath (Join-Path ([IO.Path]::GetTempPath()) 'kyty-precompile-as-emulator') -Recurse -Force -ErrorAction SilentlyContinue
 # The game's sce_sys\param.json (its title and version). The game is its folder (eboot.bin and sce_sys) or the
-# folder packed into a ZArchive (a .zar file, read without extracting it): a .zar's is copied out by the program.
+# folder packed into a ZArchive (.zar) or PS5 FPKG (.pkg), read without extracting it: its param.json is copied out by the program.
 function Read-GameParam([string]$game) {
 	if (!$game) { return $null }
 	if (Test-Path -LiteralPath "$game\sce_sys\param.json") { return Get-Content -LiteralPath "$game\sce_sys\param.json" -Raw -Encoding UTF8 | ConvertFrom-Json }
 	$tool = $Exe
-	if ($game -notmatch '\.zar$' -or !(Test-Path -LiteralPath $game -PathType Leaf) -or !(Test-Path $tool)) { return $null }
+	if ($game -notmatch '\.(zar|pkg)$' -or !(Test-Path -LiteralPath $game -PathType Leaf) -or !(Test-Path $tool)) { return $null }
 	$copy = [IO.Path]::GetTempFileName()
 	try {
 		& $tool --game $game --param $copy 2>$null | Out-Null
@@ -143,7 +143,7 @@ if (!$lastGame) { $lastGame = "$env:USERPROFILE\Documents\PPSA01341-app0" }
 Rename-TitleCaches $lastGame
 if (!$Game) { $Game = $lastGame }
 $info = Read-GameParam $Game
-if (!$info) { throw "no sce_sys\param.json in $Game (-Game <folder or .zar>, or start the game once to choose it)" }
+if (!$info) { throw "no sce_sys\param.json in $Game (-Game <folder, .zar or .pkg>, or start the game once to choose it)" }
 $gameId = "$($info.titleId)_$($info.contentVersion)"
 $defaultSeeds = !$Seeds
 if (!$Seeds) {

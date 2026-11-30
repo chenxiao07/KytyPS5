@@ -30,12 +30,13 @@ std::string Text(const nlohmann::ordered_json& map, const char* key) {
 	return it->is_string() ? it->get<std::string>() : it->dump();
 }
 
-bool EndsWithZar(const std::string& path) {
-	if (path.size() < 4) return false;
-	std::string tail = path.substr(path.size() - 4);
+bool EndsWithArchive(const std::string& path) {
+	const auto at = path.find_last_of('.');
+	if (at == std::string::npos) return false;
+	std::string tail = path.substr(at);
 	for (auto& c: tail)
 		c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-	return tail == ".zar";
+	return tail == ".zar" || tail == ".pkg";
 }
 
 } // namespace
@@ -66,8 +67,8 @@ GameInfo GameInfo::Read(const std::string& path, const fs::path& tool, const fs:
 				break;
 			}
 		}
-	} else if (EndsWithZar(path) && fs::is_regular_file(folder, error) && !tool.empty()) {
-		// The precompile program copies param.json out of the archive.
+	} else if (EndsWithArchive(path) && fs::is_regular_file(folder, error) && !tool.empty()) {
+		// The precompile program copies param.json out of the archive (ZArchive or PS5 FPKG).
 		char      temporary[] = "/tmp/kyty-param-XXXXXX";
 		const int fd          = mkstemp(temporary);
 		if (fd >= 0) {
@@ -86,6 +87,24 @@ GameInfo GameInfo::Read(const std::string& path, const fs::path& tool, const fs:
 		if (!language.empty()) {
 			if (const auto names = it->find(language); names != it->end())
 				info.name = Text(*names, "titleName");
+		}
+	}
+	// An archive's icons are copied out once, into a small cache the banner reads.
+	if (info.picture.empty() && EndsWithArchive(path) && !tool.empty() && !info.title_id.empty()) {
+		const auto cache = root / "_PipelineCache" / "launcher-metadata";
+		std::error_code make_error;
+		fs::create_directories(cache, make_error);
+		for (const char* name: {"pic0.png", "pic1.png"}) {
+			const auto out = cache / (info.title_id + "-" + name);
+			if (!Exists(out) &&
+			    Platform::Run({tool.string(), "--game", path, "--extract",
+			                   std::string("sce_sys/") + name, out.string()},
+			                  nullptr, 15000, root) != 0)
+				continue;
+			if (Exists(out)) {
+				info.picture = out;
+				break;
+			}
 		}
 	}
 	return info;

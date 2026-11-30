@@ -11,6 +11,7 @@ namespace Emulator {
 struct RunOptions {
 	Config::ConfigOptions config;
 	std::filesystem::path app0_dir;
+	std::filesystem::path update_pkg;
 	std::filesystem::path elf;
 	std::filesystem::path game_patch;
 };

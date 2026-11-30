@@ -80,6 +80,8 @@ public:
 	void GetLastAccessAndWriteTimeUTC(DateTime* access, DateTime* write);
 
 	void       Read(void* data, uint32_t size, uint32_t* bytes_read = nullptr);
+	// True when the last Read hit a genuine backend I/O/decode failure.
+	[[nodiscard]] bool HasReadError() const;
 	ByteBuffer Read(uint32_t size);
 	void       Write(const void* data, uint32_t size, uint32_t* bytes_written = nullptr);
 	void       Write(const ByteBuffer& buf, uint32_t* bytes_written = nullptr);
