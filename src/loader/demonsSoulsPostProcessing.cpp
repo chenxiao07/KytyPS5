@@ -24,11 +24,17 @@ constexpr uint64_t ValueOffset = 0x68;
 constexpr uint64_t DataStart = 0x26dc000;
 constexpr uint64_t DataEnd = 0x33717c1;
 
-enum Effect { Bloom, Vignette, FilmGrain, MotionBlur, DepthOfField, EffectCount };
+enum Effect { Bloom, Vignette, FilmGrain, MotionBlur, DepthOfField, NoTemporalAA, LensDistortion, EffectCount };
 
-constexpr std::array EffectSwitches {
-	"KYTY_NO_BLOOM", "KYTY_NO_VIGNETTE", "KYTY_NO_FILM_GRAIN", "KYTY_NO_MOTION_BLUR", "KYTY_NO_DEPTH_OF_FIELD",
+struct EffectSwitch {
+	const char* name;
+	bool opt_in = false; // An unset opt-in switch applies the override that disables the effect.
 };
+
+constexpr std::array<EffectSwitch, EffectCount> EffectSwitches {{
+	{"KYTY_NO_BLOOM"}, {"KYTY_NO_VIGNETTE"}, {"KYTY_NO_FILM_GRAIN"}, {"KYTY_NO_MOTION_BLUR"}, {"KYTY_NO_DEPTH_OF_FIELD"},
+	{"KYTY_NO_TEMPORAL_AA"}, {"KYTY_LENS_DISTORTION", true},
+}};
 
 struct Control {
 	Effect effect;
@@ -37,7 +43,7 @@ struct Control {
 	uint64_t object_offset;
 	uint64_t storage_offset;
 	uint32_t value;
-	bool floating_point;
+	bool word; // Float bit patterns and integer ConVars both use 32 bits.
 };
 
 constexpr std::array Controls {
@@ -53,6 +59,14 @@ constexpr std::array Controls {
 	Control {DepthOfField, "r_dofNearAmount", 0x2423fb6, 0x2f0c9e8, 0x2f14758, 0, true},
 	Control {DepthOfField, "r_dofFarAmount", 0x241a954, 0x2f0cce8, 0x2f14764, 0, true},
 	Control {DepthOfField, "r_dofOverrideEnable", 0x2440f19, 0x2f0c8f8, 0x2f1474c, 1, false},
+	Control {NoTemporalAA, "r_aaMethod", 0x246708e, 0x2f0d5d8, 0x2f145e0, 0, true},
+	Control {NoTemporalAA, "r_aaEnableTemporalProjectMatrixJitter", 0x2467099, 0x2f0d7d8, 0x2f145e8, 0, false},
+	Control {NoTemporalAA, "r_aaForceJitterIndex", 0x23cfd87, 0x2f0d9b8, 0x2f145ec, 0xffffffffu, true},
+	Control {NoTemporalAA, "r_aaSharpenStrengthStatic", 0x2470bde, 0x2f0dab8, 0x2f145f0, 0, true},
+	Control {NoTemporalAA, "r_aaSharpenStrengthMotion", 0x2423ffe, 0x2f0dbb8, 0x2f145f4, 0, true},
+	Control {NoTemporalAA, "r_aaHistorySharpeningStrength", 0x2424018, 0x2f0e0b8, 0x2f14608, 0, true},
+	// Full-screen wave pass (shaders/_ps5/distortion). Particle distortion is a separate pass.
+	Control {LensDistortion, "distortion_enable", 0x248c48e, 0x2f17790, 0x2f1484c, 0, false},
 };
 
 std::atomic<bool> active {false};
@@ -95,7 +109,10 @@ void SetValue(uint64_t address, T value) {
 
 void Install(const Program* program) {
 	std::array<bool, EffectCount> wanted {};
-	for (size_t i = 0; i < wanted.size(); ++i) wanted[i] = Requested(EffectSwitches[i]);
+	for (size_t i = 0; i < wanted.size(); ++i) {
+		const auto& setting = EffectSwitches[i];
+		wanted[i] = Requested(setting.name) != setting.opt_in;
+	}
 	if (std::none_of(wanted.begin(), wanted.end(), [](bool set) { return set; }) ||
 	    !program || program->file_name.filename() != "eboot.bin" ||
 	    !Libs::Graphics::DemonsSouls::IsSupportedGame())
@@ -111,7 +128,7 @@ void Install(const Program* program) {
 	for (const auto& control: Controls) {
 		if (enabled[control.effect] && !MatchesName(base, control)) {
 			std::printf("Demon's Souls post-processing: %s was not found; %s skipped\n",
-			            control.name.data(), EffectSwitches[control.effect]);
+			            control.name.data(), EffectSwitches[control.effect].name);
 			enabled[control.effect] = false;
 		}
 	}
@@ -134,7 +151,7 @@ void Apply() {
 		// The renderer copies these fields from the render-settings block for each view.
 		if (storage != base + control.storage_offset) continue;
 
-		if (control.floating_point) {
+		if (control.word) {
 			SetValue(object + ValueOffset, control.value);
 			SetValue(storage, control.value);
 		} else {

@@ -46,6 +46,7 @@
 #include <deque>
 #include <string_view>
 #include <limits>
+#include <map>
 #include <memory>
 #include <optional>
 #include <utility>
@@ -101,7 +102,7 @@ void ReportPresentStage() noexcept {
 
 struct Presenter::Frame {
 	VulkanImage            image;
-	vk::ImageView          view = nullptr; // `image` sampled (the dithered copy, Swapchain::RecordDitheredCopy)
+	vk::ImageView          view = nullptr; // `image` sampled (Swapchain::RecordPresentCopy)
 	FrameGen::FrameInputs  fg; // frame generation inputs (KYTY_FRAMEGEN)
 	uint64_t               present_tick = 0;
 	bool                   busy         = false;
@@ -380,7 +381,7 @@ public:
 	void                 Recreate(bool surface_lost = false);
 	[[nodiscard]] Status AcquireNextImage();
 	[[nodiscard]] bool   PrepareSystemOverlay(SystemOverlayHud* hud = nullptr);
-	// `source_view`: `source` sampled (the dithered copy), or null.
+	// `source_view`: `source` as a sampled image, or null.
 	// `scene`: the frame shows the game's 3D view (Presenter::IsSceneFrame); `menu`: a menu at 16:9 in the middle of the
 	// wide output (FrameGen::TakeMenu), shown alone between black bars with KYTY_PRESENT_ASPECT=fit.
 	// `fsr_inputs`: the frame's inputs for FSR's HUD-less image (FrameGen::RecordHudless), or null.
@@ -415,11 +416,9 @@ public:
 private:
 	void                 Destroy();
 	vk::SurfaceFormatKHR SelectFormat();
-	// `source` (a 10-bit frame) drawn into the 8-bit `dst_image` at m_present_region with an ordered dither, where the blit
-	// rounded each pixel (issue #234: the loading screens' fog banded); on the HDR10 swapchain a PQ frame drawn with its
-	// highlights fitted to the display's peak (present_hdr_tonemap.frag, HdrPresentTonemap); false (nothing recorded)
-	// where neither applies.
-	bool RecordDitheredCopy(vk::CommandBuffer command, VulkanImage& source, vk::ImageView source_view,
+	// Samples the source over m_present_region when SDR output needs dithering, HDR output needs tone mapping,
+	// or the user opts into chromatic aberration. Otherwise fall back to the transfer blit.
+	bool RecordPresentCopy(vk::CommandBuffer command, VulkanImage& source, vk::ImageView source_view,
 	                        vk::Image dst_image, vk::ImageView dst_view, uint32_t src_x, uint32_t src_w);
 
 	WindowContext&              m_window;
@@ -438,12 +437,11 @@ private:
 	uint32_t                    m_image_index = static_cast<uint32_t>(-1);
 	uint32_t                    m_frame_index = 0;
 	vk::Rect2D                  m_present_region {};
-	// RecordDitheredCopy's: made on its first use and kept (a pipeline for each 8-bit format, B8G8R8A8 and R8G8B8A8, and
-	// for each HDR10 one, A2B10G10R10 and A2R10G10B10, the tone mapping's).
+	// RecordPresentCopy creates a pipeline per swapchain format and tone-mapping mode on first use.
 	vk::Sampler                 m_dither_sampler    = nullptr;
 	vk::DescriptorSetLayout     m_dither_set_layout = nullptr;
 	vk::PipelineLayout          m_dither_layout     = nullptr;
-	std::array<vk::Pipeline, 4> m_dither_pipelines {};
+	std::map<std::pair<vk::Format, bool>, vk::Pipeline> m_dither_pipelines;
 	bool                        m_dither_failed  = false;
 	bool                        m_tonemap_failed = false;
 };
@@ -1353,7 +1351,7 @@ void Swapchain::Create() {
 Swapchain::~Swapchain() {
 	Destroy();
 	auto& device = m_window.graphic_ctx.device;
-	for (const auto pipeline: m_dither_pipelines) {
+	for (const auto& [key, pipeline]: m_dither_pipelines) {
 		if (pipeline != nullptr) device.destroyPipeline(pipeline, nullptr);
 	}
 	if (m_dither_layout != nullptr) device.destroyPipelineLayout(m_dither_layout, nullptr);
@@ -1483,7 +1481,7 @@ static bool PresentDither() {
 	return on;
 }
 
-bool Swapchain::RecordDitheredCopy(vk::CommandBuffer command, VulkanImage& source, vk::ImageView source_view,
+bool Swapchain::RecordPresentCopy(vk::CommandBuffer command, VulkanImage& source, vk::ImageView source_view,
                                    vk::Image dst_image, vk::ImageView dst_view, uint32_t src_x, uint32_t src_w) {
 	// Where the blit rounds away bits the frame has: a 10-bit (or half-float) frame into an 8-bit image (not HDR's 10-bit).
 	const bool deep = source.format == vk::Format::eA2B10G10R10UnormPack32 ||
@@ -1493,19 +1491,21 @@ bool Swapchain::RecordDitheredCopy(vk::CommandBuffer command, VulkanImage& sourc
 	const auto tonemap = m_hdr_active && IsHdrSwapchainFormat(m_format) && IsHdrSwapchainFormat(source.format)
 	                         ? PresentTonemap()
 	                         : HdrPresentTonemap {};
-	if (source_view == nullptr || dst_view == nullptr) return false;
-	if (tonemap.on ? m_tonemap_failed
-	               : !deep || (m_format != vk::Format::eB8G8R8A8Unorm && m_format != vk::Format::eR8G8B8A8Unorm) ||
-	                     m_dither_failed || !PresentDither()) {
-		return false;
-	}
+	const bool dither = deep && (m_format == vk::Format::eB8G8R8A8Unorm || m_format == vk::Format::eR8G8B8A8Unorm) &&
+	                    PresentDither();
+	static const bool aberration = [] {
+		const char* value = std::getenv("KYTY_CHROMATIC_ABERRATION");
+		return value != nullptr && std::string_view(value) == "1";
+	}();
+	if (source_view == nullptr || dst_view == nullptr || (!tonemap.on && !dither && !aberration)) return false;
+	if (tonemap.on ? m_tonemap_failed : m_dither_failed) return false;
 	auto& device = m_window.graphic_ctx.device;
 	auto  fail   = [this, &tonemap](const char* what) {
 		if (tonemap.on) {
 			std::printf("Presenter: no HDR tone mapping (%s failed): HDR frames shown as they are\n", what);
 			m_tonemap_failed = true;
 		} else {
-			std::printf("Presenter: no dithered copy (%s failed): frames blitted, each pixel rounded\n", what);
+			std::printf("Presenter: sampled copy unavailable (%s failed); using a transfer blit\n", what);
 			m_dither_failed = true;
 		}
 		std::fflush(stdout);
@@ -1533,7 +1533,7 @@ bool Swapchain::RecordDitheredCopy(vk::CommandBuffer command, VulkanImage& sourc
 			return fail("descriptor set layout");
 		vk::PushConstantRange range {};
 		range.stageFlags = vk::ShaderStageFlagBits::eFragment;
-		range.size       = 8 * sizeof(float); // (present_dither.frag takes the first 4)
+		range.size       = 10 * sizeof(float); // Constants in present_sample.glsl
 		vk::PipelineLayoutCreateInfo layout {};
 		layout.setLayoutCount         = 1;
 		layout.pSetLayouts            = &m_dither_set_layout;
@@ -1542,8 +1542,7 @@ bool Swapchain::RecordDitheredCopy(vk::CommandBuffer command, VulkanImage& sourc
 		if (device.createPipelineLayout(&layout, nullptr, &m_dither_layout) != vk::Result::eSuccess)
 			return fail("pipeline layout");
 	}
-	auto& pipeline = m_dither_pipelines[tonemap.on ? (m_format == vk::Format::eA2R10G10B10UnormPack32 ? 3 : 2)
-	                                               : (m_format == vk::Format::eR8G8B8A8Unorm ? 1 : 0)];
+	auto& pipeline = m_dither_pipelines[{m_format, tonemap.on}];
 	if (pipeline == nullptr) {
 		std::array<vk::ShaderModule, 2> modules {};
 		const std::array<std::pair<const uint32_t*, size_t>, 2> code {
@@ -1613,7 +1612,7 @@ bool Swapchain::RecordDitheredCopy(vk::CommandBuffer command, VulkanImage& sourc
 			std::printf("Presenter: HDR highlights up to %.0f nits fitted to the display's %.0f (BT.2390; --hdr-source-nits 0: "
 			            "shown as they are)\n",
 			            tonemap.source_nits, tonemap.target_nits);
-		} else {
+		} else if (dither) {
 			std::printf("Presenter: 10-bit frames dithered into the 8-bit swapchain image (KYTY_PRESENT_DITHER=0: rounded)\n");
 		}
 		std::fflush(stdout);
@@ -1669,20 +1668,27 @@ bool Swapchain::RecordDitheredCopy(vk::CommandBuffer command, VulkanImage& sourc
 	write.descriptorType  = vk::DescriptorType::eCombinedImageSampler;
 	write.pImageInfo      = &sampled;
 	command.pushDescriptorSetKHR(vk::PipelineBindPoint::eGraphics, m_dither_layout, 0, 1, &write);
-	// present_dither.frag: the region's top left, and the frame's texture coordinates per pixel (its `src_w` columns);
-	// the frame's columns from `src_x` on: the region's left edge as if src_x of them came before it.
-	// present_hdr_tonemap.frag: those, then the frames' and the display's peaks as PQ signals.
-	const std::array<float, 8> constants {viewport.x - static_cast<float>(src_x) * viewport.width / static_cast<float>(src_w),
+	// The mapping matches the transfer blit. The bounds keep the shifted samples within the visible crop.
+	const std::array<float, 10> constants {viewport.x - static_cast<float>(src_x) * viewport.width / static_cast<float>(src_w),
 	                                      viewport.y,
 	                                      static_cast<float>(src_w) / static_cast<float>(source.extent.width) / viewport.width,
 	                                      1.0f / viewport.height,
 	                                      NitsToPq(tonemap.source_nits),
 	                                      NitsToPq(tonemap.target_nits),
-	                                      0.0f,
-	                                      0.0f};
+	                                      aberration ? 0.003f : 0.0f,
+	                                      dither ? 1.0f / 255.0f : 0.0f,
+	                                      static_cast<float>(src_x) / source.extent.width,
+	                                      static_cast<float>(src_x + src_w) / source.extent.width};
 	command.pushConstants(m_dither_layout, vk::ShaderStageFlagBits::eFragment, 0, sizeof(constants), constants.data());
 	command.draw(3, 1, 0, 0);
 	command.endRendering();
+	if (aberration) {
+		static bool reported = false;
+		if (!reported) {
+			std::puts("Presenter: chromatic aberration enabled");
+			reported = true;
+		}
+	}
 	// Both left as the blit leaves them: the frame a transfer source, the swapchain image a transfer destination (for
 	// the HUD-less copy and the barriers after).
 	const std::array after {
@@ -1804,7 +1810,7 @@ void Swapchain::RecordPresentCommands(CommandBuffer& command, VulkanImage& sourc
 	region.dstOffsets[1].x               = dst_x + dst_w;
 	region.dstOffsets[1].y               = dst_y + dst_h;
 	region.dstOffsets[1].z               = 1;
-	if (!RecordDitheredCopy(vk_command, source, source_view, dst_image, dst_view, src_x, src_w)) {
+	if (!RecordPresentCopy(vk_command, source, source_view, dst_image, dst_view, src_x, src_w)) {
 		vk_command.blitImage(source.image, vk::ImageLayout::eTransferSrcOptimal, dst_image,
 		                     vk::ImageLayout::eTransferDstOptimal, 1, &region, vk::Filter::eLinear);
 	}

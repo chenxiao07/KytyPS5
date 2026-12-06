@@ -70,7 +70,7 @@ partial class MainWindow : Window {
 	// The Sharpening row's value for each upscaler ("0" to "0.9"), and the upscaler whose value it shows.
 	string dlssSharpness = "0", fsrSharpness = "0.6", sharpnessShown = "";
 	CheckBox fullscreen, aspect, wideBars, hdr, fps120, vsync, lowLatency, fsr, cheats, redzone, safeGpu, ecores, presentDirect, vrrFlips,
-		antiLag, keepResident, fps30, mode4, padSpeaker, reopenLauncher, keyboardPrompts, bloom, vignette, filmGrain, motionBlur, depthOfField;
+		antiLag, keepResident, fps30, mode4, padSpeaker, reopenLauncher, keyboardPrompts, bloom, vignette, filmGrain, motionBlur, depthOfField, chromaticAberration, lensDistortion;
 	TextBlock mode4Desc; // (what it does, or why it is not offered: UpdateMode4)
 	TextBlock renderNote, outputNote, upscalerNote, frameGenNote, streamlineText, cheatState, bannerTitle, bannerLine, storeLine;
 	Image banner;
@@ -597,6 +597,8 @@ partial class MainWindow : Window {
 		filmGrain = Switch(!S.Bool("no_film_grain"));
 		motionBlur = Switch(!S.Bool("no_motion_blur"));
 		depthOfField = Switch(!S.Bool("no_depth_of_field"));
+		chromaticAberration = Switch(S.Bool("chromatic_aberration"));
+		lensDistortion = Switch(S.Bool("lens_distortion"));
 
 		var gens = new List<Choice> { new Choice(T("framegen.off"), 0) };
 		for (int x = 2; x <= 6; x++) gens.Add(new Choice(x + "x", x));
@@ -626,6 +628,8 @@ partial class MainWindow : Window {
 			Row("filmgrain", filmGrain, Desc(T("filmgrain.desc"))),
 			Row("motionblur", motionBlur, Desc(T("motionblur.desc"))),
 			Row("depthoffield", depthOfField, Desc(T("depthoffield.desc"))),
+			Row("chromaticaberration", chromaticAberration, Desc(T("chromaticaberration.desc"))),
+			Row("lensdistortion", lensDistortion, Desc(T("lensdistortion.desc"))),
 			Section("graphics.fg"),
 			Row("framegen", frameGen, frameGenNote),
 			Row("streamline", Horizontal(chooseStreamline, streamlineText), Desc(T("streamline.desc"))),
@@ -1026,6 +1030,8 @@ partial class MainWindow : Window {
 		S.Set("no_film_grain", filmGrain.IsChecked != true);
 		S.Set("no_motion_blur", motionBlur.IsChecked != true);
 		S.Set("no_depth_of_field", depthOfField.IsChecked != true);
+		S.Set("chromatic_aberration", chromaticAberration.IsChecked == true);
+		S.Set("lens_distortion", lensDistortion.IsChecked == true);
 		S.Set("output", Value(output) as string ?? "auto");
 		// (Kept as they were where the DLLs are missing.)
 		if (context.FrameGenAvailable) S.Set("framegen", frameGen.SelectedIndex > 0 ? frameGen.SelectedIndex + 1 : 0);

@@ -453,7 +453,7 @@ foreach(shader_source IN LISTS gpu_blit_shader_sources)
 		        "-I${gpu_tiler_shader_dir}" -o "${shader_spv}" "${shader_source}"
 		COMMAND ${CMAKE_COMMAND} -DINPUT=${shader_spv} -DOUTPUT=${shader_header}
 		        -DSYMBOL=${shader_symbol} -P "${KYTY_SOURCE_DIR}/embed_spirv.cmake"
-		DEPENDS "${shader_source}"
+		DEPENDS "${shader_source}" "${gpu_tiler_shader_dir}/present_sample.glsl"
 		VERBATIM
 	)
 	list(APPEND gpu_blit_shader_headers "${shader_header}")

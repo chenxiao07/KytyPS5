@@ -42,6 +42,7 @@ sealed class Settings {
 		new object[] {"wide_bars", false},
 		new object[] {"no_bloom", false}, new object[] {"no_vignette", false},
 		new object[] {"no_film_grain", false}, new object[] {"no_motion_blur", false}, new object[] {"no_depth_of_field", false},
+		new object[] {"chromatic_aberration", false}, new object[] {"lens_distortion", false},
 	};
 
 	readonly string path;
