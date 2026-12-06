@@ -113,8 +113,23 @@ sealed class Commands {
 		var height = dlss || FsrUpscaler ? S.Int("render_dlss") : S.Int("render");
 		if (height > 0) arguments.AddRange(new[] { "-RenderHeight", Number(height) });
 		if (wide) arguments.AddRange(new[] { "-Aspect", ratio });
+		if (S.Bool("no_bloom")) arguments.Add("-NoBloom");
+		if (S.Bool("no_vignette")) arguments.Add("-NoVignette");
+		if (S.Bool("no_film_grain")) arguments.Add("-NoFilmGrain");
+		if (S.Bool("no_motion_blur")) arguments.Add("-NoMotionBlur");
+		if (S.Bool("no_depth_of_field")) arguments.Add("-NoDepthOfField");
+		if (S.Bool("chromatic_aberration")) arguments.Add("-ChromaticAberration");
+		if (S.Bool("lens_distortion")) arguments.Add("-LensDistortion");
 		var quality = S.Str("quality").ToLowerInvariant();
 		if (quality == "low" || quality == "lowest") arguments.AddRange(new[] { "-Quality", quality, "-TextureReduce", quality == "lowest" ? "2" : "1" });
+		var geometry = S.Int("geometry_detail");
+		var shadows = S.Int("shadow_distance");
+		var filtering = S.Int("texture_filtering");
+		arguments.AddRange(new[] {
+			"-GeometryDetail", Number(geometry >= 1 && geometry <= 5 ? geometry : 0),
+			"-ShadowDistance", Number(shadows == 25 || shadows == 40 || shadows == 60 ? shadows : 0),
+			"-TextureFiltering", Number(filtering == 8 || filtering == 16 ? filtering : 0)
+		});
 		var fsrOn = context.FsrAvailable && S.Bool("fsr");
 		if (fsrOn) arguments.Add("-Fsr");
 		var frameGen = S.Int("framegen");
@@ -175,12 +190,11 @@ sealed class Commands {
 		// The DLSS model chosen on the Graphics page (a preset letter; none: the DLSS version's own choice).
 		var preset = S.Str("dlss_preset");
 		if (dlss && preset.Length == 1 && preset[0] >= 'A' && preset[0] <= 'O') sets.Add("KYTY_DLSS_PRESET=" + preset);
-		// The sharpening chosen there: DLSS's (KYTY_DLSS_SHARPNESS, 0-1; none: not sharpened), FSR 3's (KYTY_FSR_SHARPNESS;
-		// none: its 0.6).
+		// Send the effective value, including Off and the FSR default, to the launched process.
 		var sharpness = S.Str("dlss_sharpness");
-		if (dlss && (sharpness == "0.3" || sharpness == "0.6" || sharpness == "0.9")) sets.Add("KYTY_DLSS_SHARPNESS=" + sharpness);
+		if (dlss) sets.Add("KYTY_DLSS_SHARPNESS=" + (sharpness == "0.3" || sharpness == "0.6" || sharpness == "0.9" ? sharpness : "0"));
 		var fsrSharpness = S.Str("fsr_sharpness");
-		if (FsrUpscaler && (fsrSharpness == "0" || fsrSharpness == "0.3" || fsrSharpness == "0.9")) sets.Add("KYTY_FSR_SHARPNESS=" + fsrSharpness);
+		if (FsrUpscaler) sets.Add("KYTY_FSR_SHARPNESS=" + (fsrSharpness == "0" || fsrSharpness == "0.3" || fsrSharpness == "0.9" ? fsrSharpness : "0.6"));
 		// The Advanced page's extra options: their -Set pairs join (or replace) the launcher's own.
 		var extra = ExtraOptions();
 		if (S.Bool("keyboard_prompts"))

@@ -1552,6 +1552,43 @@ int DisplayRefreshHz(void* window) {
 	return mode.dmDisplayFrequency > 1 ? static_cast<int>(mode.dmDisplayFrequency) : 0;
 }
 
+float DisplaySdrWhiteNits(void* window) {
+	constexpr float default_white_nits = 80.0f;
+	MONITORINFOEXW monitor_info {};
+	HMONITOR monitor = nullptr;
+	if (!MonitorDevice(static_cast<HWND>(window), monitor, monitor_info)) return default_white_nits;
+
+	// The mode list may grow between sizing and querying if a display changes mode.
+	for (int attempt = 0; attempt < 3; ++attempt) {
+		UINT32 path_count = 0, mode_count = 0;
+		if (GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &path_count, &mode_count) != ERROR_SUCCESS) break;
+		std::vector<DISPLAYCONFIG_PATH_INFO> paths(path_count);
+		std::vector<DISPLAYCONFIG_MODE_INFO> modes(mode_count);
+		const auto result =
+		    QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &path_count, paths.data(), &mode_count, modes.data(), nullptr);
+		if (result == ERROR_INSUFFICIENT_BUFFER) continue;
+		if (result != ERROR_SUCCESS) break;
+
+		for (UINT32 i = 0; i < path_count; ++i) {
+			const auto& path = paths[i];
+			DISPLAYCONFIG_SOURCE_DEVICE_NAME source {};
+			source.header = {DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME, sizeof(source),
+			                 path.sourceInfo.adapterId, path.sourceInfo.id};
+			if (DisplayConfigGetDeviceInfo(&source.header) != ERROR_SUCCESS ||
+			    lstrcmpiW(source.viewGdiDeviceName, monitor_info.szDevice) != 0) continue;
+
+			DISPLAYCONFIG_SDR_WHITE_LEVEL white {};
+			white.header = {DISPLAYCONFIG_DEVICE_INFO_GET_SDR_WHITE_LEVEL, sizeof(white),
+			                path.targetInfo.adapterId, path.targetInfo.id};
+			if (DisplayConfigGetDeviceInfo(&white.header) == ERROR_SUCCESS && white.SDRWhiteLevel != 0) {
+				return static_cast<float>(white.SDRWhiteLevel) * (default_white_nits / 1000.0f);
+			}
+		}
+		break;
+	}
+	return default_white_nits;
+}
+
 bool DisplayHdrLuminance(void* window, float* max_nits, float* max_full_frame_nits, float* min_nits) {
 	const HMONITOR monitor = MonitorFromWindow(static_cast<HWND>(window), MONITOR_DEFAULTTONEAREST);
 	HMODULE        dxgi    = monitor != nullptr ? LoadLibraryA("dxgi.dll") : nullptr;

@@ -67,10 +67,13 @@ partial class MainWindow : Window {
 
 	TextBox gamePath, extraArgs;
 	ComboBox resolution, ratio, render, upscaler, dlssModel, sharpness, output, quality, frameGen, language, audioOutput, hud, uiLanguage, gpu;
+	ComboBox geometryDetail, shadowDistance, textureFiltering;
+	static readonly int[] ShadowDistances = { 0, 60, 40, 25 };
+	static readonly int[] TextureFilteringLevels = { 0, 8, 16 };
 	// The Sharpening row's value for each upscaler ("0" to "0.9"), and the upscaler whose value it shows.
 	string dlssSharpness = "0", fsrSharpness = "0.6", sharpnessShown = "";
 	CheckBox fullscreen, aspect, wideBars, hdr, fps120, vsync, lowLatency, fsr, cheats, redzone, safeGpu, ecores, presentDirect, vrrFlips,
-		antiLag, keepResident, fps30, mode4, padSpeaker, reopenLauncher, keyboardPrompts;
+		antiLag, keepResident, fps30, mode4, padSpeaker, reopenLauncher, keyboardPrompts, bloom, vignette, filmGrain, motionBlur, depthOfField, chromaticAberration, lensDistortion;
 	TextBlock mode4Desc; // (what it does, or why it is not offered: UpdateMode4)
 	TextBlock renderNote, outputNote, upscalerNote, frameGenNote, streamlineText, cheatState, bannerTitle, bannerLine, storeLine;
 	Image banner;
@@ -589,9 +592,22 @@ partial class MainWindow : Window {
 		UpdateUpscalerNote();
 		UpdateOutputNote();
 
-		var qualityValue = S.Str("quality").ToLowerInvariant();
-		var qualities = new[] { new Choice(T("quality.standard"), "standard"), new Choice(T("quality.low"), "low"), new Choice(T("quality.lowest"), "lowest") };
-		quality = Combo(qualities, Math.Max(0, Array.FindIndex(qualities, c => (string)c.Value == qualityValue)));
+		var geometryOptions = new[] { "visual", "low", "standard", "high", "veryhigh", "ultra" };
+		var geometry = S.Int("geometry_detail");
+		geometryDetail = Combo(geometryOptions.Select((key, level) => new Choice(T("geometrydetail." + key), level)),
+			geometry >= 0 && geometry < geometryOptions.Length ? geometry : 0);
+		shadowDistance = Combo(ShadowDistances.Select(distance => new Choice(distance == 0 ? T("shadowdistance.full") : distance + " m", distance)),
+			Array.IndexOf(ShadowDistances, S.Int("shadow_distance")));
+		textureFiltering = Combo(TextureFilteringLevels.Select(level => new Choice(level == 0 ? T("texturefiltering.original") :
+			string.Format(T("texturefiltering.anisotropic"), level), level)),
+			Array.IndexOf(TextureFilteringLevels, S.Int("texture_filtering")));
+		bloom = Switch(!S.Bool("no_bloom"));
+		vignette = Switch(!S.Bool("no_vignette"));
+		filmGrain = Switch(!S.Bool("no_film_grain"));
+		motionBlur = Switch(!S.Bool("no_motion_blur"));
+		depthOfField = Switch(!S.Bool("no_depth_of_field"));
+		chromaticAberration = Switch(S.Bool("chromatic_aberration"));
+		lensDistortion = Switch(S.Bool("lens_distortion"));
 
 		var gens = new List<Choice> { new Choice(T("framegen.off"), 0) };
 		for (int x = 2; x <= 6; x++) gens.Add(new Choice(x + "x", x));
@@ -608,14 +624,24 @@ partial class MainWindow : Window {
 		fsr.Checked += (s, e) => UpdateUpscalerNote();
 		fsr.Unchecked += (s, e) => UpdateUpscalerNote();
 		return Page("graphics.title",
+			Section("graphics.detail"),
+			Row("geometrydetail", geometryDetail, Desc(T("geometrydetail.desc"))),
+			Row("shadowdistance", shadowDistance, Desc(T("shadowdistance.desc"))),
+			Row("texturefiltering", textureFiltering, Desc(T("texturefiltering.desc"))),
 			Section("graphics.resolution"),
 			Row("upscaler", upscaler, upscalerNote),
 			Row("render", render, renderNote),
 			Row("output", output, outputNote),
 			Row("dlssmodel", dlssModel, Desc(T("dlssmodel.desc"))),
 			Row("sharpen", sharpness, Desc(T("sharpen.desc"))),
-			Section("graphics.detail"),
-			Row("quality", quality, Desc(T("quality.desc"))),
+			Section("graphics.postprocessing"),
+			Row("bloom", bloom, Desc(T("bloom.desc"))),
+			Row("vignette", vignette, Desc(T("vignette.desc"))),
+			Row("filmgrain", filmGrain, Desc(T("filmgrain.desc"))),
+			Row("motionblur", motionBlur, Desc(T("motionblur.desc"))),
+			Row("depthoffield", depthOfField, Desc(T("depthoffield.desc"))),
+			Row("chromaticaberration", chromaticAberration, Desc(T("chromaticaberration.desc"))),
+			Row("lensdistortion", lensDistortion, Desc(T("lensdistortion.desc"))),
 			Section("graphics.fg"),
 			Row("framegen", frameGen, frameGenNote),
 			Row("streamline", Horizontal(chooseStreamline, streamlineText), Desc(T("streamline.desc"))),
@@ -888,6 +914,9 @@ partial class MainWindow : Window {
 		var gpus = new List<Choice> { new Choice(T("gpu.auto"), "") };
 		foreach (var card in context.Gpus) gpus.Add(new Choice(card.Name, card.Name));
 		gpu = Combo(gpus, Math.Max(0, gpus.FindIndex(c => (string)c.Value == S.Str("gpu"))), 360);
+		var qualityValue = S.Str("quality").ToLowerInvariant();
+		var qualities = new[] { new Choice(T("quality.standard"), "standard"), new Choice(T("quality.low"), "low"), new Choice(T("quality.lowest"), "lowest") };
+		quality = Combo(qualities, Math.Max(0, Array.FindIndex(qualities, c => (string)c.Value == qualityValue)));
 		var content = new List<UIElement> {
 			Section("advanced.stability"),
 			Row("hud", hud, Desc(T("hud.desc"))),
@@ -896,6 +925,7 @@ partial class MainWindow : Window {
 		if (context.Gpus.Count > 1) content.AddRange(new UIElement[] { Section("advanced.gpu"), Row("gpu", gpu, Desc(T("gpu.desc"))) });
 		content.AddRange(new UIElement[] {
 			Section("advanced.extra"),
+			Row("quality", quality, Desc(T("quality.desc"))),
 			Row("extra", extraArgs, Desc(T("extra.desc"))),
 			Section("advanced.launcher"),
 			Row("uilang", uiLanguage),
@@ -1011,6 +1041,16 @@ partial class MainWindow : Window {
 		S.Set(renderForDlss ? "render_dlss" : "render", SelectedRender());
 		S.Set("ratio", Ratio());
 		S.Set("quality", Value(quality) as string ?? "standard");
+		S.Set("geometry_detail", (int)Value(geometryDetail));
+		S.Set("shadow_distance", (int)Value(shadowDistance));
+		S.Set("texture_filtering", (int)Value(textureFiltering));
+		S.Set("no_bloom", bloom.IsChecked != true);
+		S.Set("no_vignette", vignette.IsChecked != true);
+		S.Set("no_film_grain", filmGrain.IsChecked != true);
+		S.Set("no_motion_blur", motionBlur.IsChecked != true);
+		S.Set("no_depth_of_field", depthOfField.IsChecked != true);
+		S.Set("chromatic_aberration", chromaticAberration.IsChecked == true);
+		S.Set("lens_distortion", lensDistortion.IsChecked == true);
 		S.Set("output", Value(output) as string ?? "auto");
 		// (Kept as they were where the DLLs are missing.)
 		if (context.FrameGenAvailable) S.Set("framegen", frameGen.SelectedIndex > 0 ? frameGen.SelectedIndex + 1 : 0);

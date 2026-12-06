@@ -96,6 +96,16 @@ param(
 	[int]$OutputHeight = 0,
 	[string]$Aspect = '',
 	[string]$Quality = '',
+	[ValidateRange(0, 5)][int]$GeometryDetail = 0,
+	[ValidateSet(0, 25, 40, 60)][int]$ShadowDistance = 0,
+	[ValidateSet(0, 8, 16)][int]$TextureFiltering = 0,
+	[switch]$NoBloom,
+	[switch]$NoVignette,
+	[switch]$NoFilmGrain,
+	[switch]$NoMotionBlur,
+	[switch]$NoDepthOfField,
+	[switch]$ChromaticAberration,
+	[switch]$LensDistortion,
 	[ValidateSet('', 'off')][string]$Antialiasing = '',
 	[string]$TextureReduce = '',
 	[string[]]$Set = @(),
@@ -353,6 +363,18 @@ if ($Quality -and $Quality -ne 'standard') {
 		$environment['KYTY_GAME_CONVARS'] = (@($environment['KYTY_GAME_CONVARS'], $qualityConvars[$Quality]) | Where-Object { $_ }) -join ';'
 	}
 }
+# Geometry Detail 0 follows the Visual Mode. The other levels set the title's tessellation on 1.07.
+# Shadow Distance 0 follows the scene. A distance in metres caps the sun's reach.
+if ($PSBoundParameters.ContainsKey('GeometryDetail')) { $environment['KYTY_GEOMETRY_DETAIL'] = "$GeometryDetail" }
+if ($PSBoundParameters.ContainsKey('ShadowDistance')) { $environment['KYTY_SHADOW_DISTANCE'] = "$ShadowDistance" }
+if ($PSBoundParameters.ContainsKey('TextureFiltering')) { $environment['KYTY_TEXTURE_FILTERING'] = "$TextureFiltering" }
+if ($NoBloom) { $environment['KYTY_NO_BLOOM'] = '1' }
+if ($NoVignette) { $environment['KYTY_NO_VIGNETTE'] = '1' }
+if ($NoFilmGrain) { $environment['KYTY_NO_FILM_GRAIN'] = '1' }
+if ($NoMotionBlur) { $environment['KYTY_NO_MOTION_BLUR'] = '1' }
+if ($NoDepthOfField) { $environment['KYTY_NO_DEPTH_OF_FIELD'] = '1' }
+$environment['KYTY_CHROMATIC_ABERRATION'] = [string][int]$ChromaticAberration.IsPresent
+$environment['KYTY_LENS_DISTORTION'] = [string][int]$LensDistortion.IsPresent
 # -Antialiasing off (issue #220): Demon's Souls' TAA off (r_aaMethod 0) and its projection jitter with it, which TAA
 # alone left on: a still scene's edges moved from frame to frame (8.5% of its pixels changed, 1% with the jitter off).
 # Not with -Upscaler: DLSS and FSR take the game's PS5 Pro path, whose upscaler is the anti-aliasing.
@@ -360,8 +382,10 @@ if ($Antialiasing -eq 'off' -and $titleId -match '^PPSA0134[0-2]$') {
 	if ($Upscaler) {
 		Write-Warning "-Antialiasing off is for the game's own upscaler: left out with -Upscaler $Upscaler"
 	} else {
-		$environment['KYTY_GAME_CONVARS'] = (@($environment['KYTY_GAME_CONVARS'], 'r_aaMethod=0;r_aaEnableTemporalProjectMatrixJitter=false') |
-			Where-Object { $_ }) -join ';'
+		$environment['KYTY_NO_TEMPORAL_AA'] = '1'
+		$environment['KYTY_UPSCALER'] = 'off'
+		$aaOff = 'r_aaMethod=0;r_aaEnableTemporalProjectMatrixJitter=false;r_aaForceJitterIndex=-1;r_aaSharpenStrengthStatic=0;r_aaSharpenStrengthMotion=0;r_aaHistorySharpeningStrength=0'
+		$environment['KYTY_GAME_CONVARS'] = (@($environment['KYTY_GAME_CONVARS'], $aaOff) | Where-Object { $_ }) -join ';'
 	}
 }
 # -TextureReduce 0|1|2: large block-compressed textures held without their 1 or 2 largest levels (KYTY_TEXTURE_REDUCE;

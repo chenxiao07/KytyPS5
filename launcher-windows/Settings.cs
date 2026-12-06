@@ -16,6 +16,7 @@ sealed class Settings {
 		new object[] {"aspect", true}, new object[] {"language", 1}, new object[] {"redzone", true},
 		new object[] {"cheats", false}, new object[] {"ecores", false}, new object[] {"fps120", false},
 		new object[] {"render", 1440}, new object[] {"ratio", "16:9"}, new object[] {"quality", "standard"},
+		new object[] {"geometry_detail", 0}, new object[] {"shadow_distance", 0}, new object[] {"texture_filtering", 0},
 		new object[] {"vsync", false}, new object[] {"hdr", false}, new object[] {"framegen", 0}, new object[] {"hud", 0},
 		new object[] {"streamline", ""}, new object[] {"safegpu", false}, new object[] {"upscaler", ""},
 		new object[] {"render_dlss", 1080}, new object[] {"fsr", false}, new object[] {"output", "auto"},
@@ -40,6 +41,9 @@ sealed class Settings {
 		new object[] {"audio_output", ""},
 		// (Display page: with 21:9 or 32:9 the movies, the title and the loading screens at 16:9 between black bars.)
 		new object[] {"wide_bars", false},
+		new object[] {"no_bloom", false}, new object[] {"no_vignette", false},
+		new object[] {"no_film_grain", false}, new object[] {"no_motion_blur", false}, new object[] {"no_depth_of_field", false},
+		new object[] {"chromatic_aberration", false}, new object[] {"lens_distortion", false},
 	};
 
 	readonly string path;

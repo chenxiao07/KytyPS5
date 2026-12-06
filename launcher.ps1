@@ -48,6 +48,10 @@ $safeGpuTip = "Prevents the crashes and blue screens that come from the graphics
 
 $settings = [ordered]@{ game = ''; resolution = '2560x1440'; fullscreen = $false; aspect = $true; language = 1; redzone = $true; cheats = $false;
 	ecores = $false; fps120 = $false; render = 1440; ratio = '16:9'; quality = 'standard'; vsync = $false; hdr = $false; framegen = 0
+	geometry_detail = 0; shadow_distance = 0; texture_filtering = 0
+	no_bloom = $false; no_vignette = $false
+	chromatic_aberration = $false; lens_distortion = $false
+	no_film_grain = $false; no_motion_blur = $false; no_depth_of_field = $false
 	hud = 0; streamline = ''; safegpu = $false; upscaler = ''; render_dlss = 1080; fsr = $false; output = 'auto'
 	lowlatency = $false; present_direct = $false; vrr_flips = $false; antilag = $false; keep_resident = $false; fps30 = $false; mode4 = $false; pad_speaker = $true
 	extra_args = ''; dlss_preset = ''; dlss_sharpness = ''; fsr_sharpness = ''; gpu = ''; output_auto = $true; audio_output = '' }
@@ -397,9 +401,22 @@ function Get-PlayCommand {
 	$height = if ($dlss -or $fsrUpscaler) { [int]$settings.render_dlss } else { [int]$settings.render }
 	if ($height -gt 0) { $arguments += @('-RenderHeight', $height) }
 	if ($settings.ratio -in '21:9', '32:9') { $arguments += @('-Aspect', $settings.ratio) }
+	if ($settings.no_bloom) { $arguments += '-NoBloom' }
+	if ($settings.no_vignette) { $arguments += '-NoVignette' }
+	if ($settings.no_film_grain) { $arguments += '-NoFilmGrain' }
+	if ($settings.no_motion_blur) { $arguments += '-NoMotionBlur' }
+	if ($settings.no_depth_of_field) { $arguments += '-NoDepthOfField' }
+	if ($settings.chromatic_aberration) { $arguments += '-ChromaticAberration' }
+	if ($settings.lens_distortion) { $arguments += '-LensDistortion' }
 	if ($settings.quality -in 'low', 'lowest') {
 		$arguments += @('-Quality', $settings.quality, '-TextureReduce', $(if ($settings.quality -eq 'lowest') { 2 } else { 1 }))
 	}
+	$geometryDetail = [int]$settings.geometry_detail
+	$shadowDistance = [int]$settings.shadow_distance
+	$textureFiltering = [int]$settings.texture_filtering
+	$arguments += @('-GeometryDetail', $(if ($geometryDetail -in 1..5) { $geometryDetail } else { 0 }),
+		'-ShadowDistance', $(if ($shadowDistance -in 25, 40, 60) { $shadowDistance } else { 0 }),
+		'-TextureFiltering', $(if ($textureFiltering -in 8, 16) { $textureFiltering } else { 0 }))
 	$fsrOn = $fsrAvailable -and $settings.fsr
 	if ($fsrOn) { $arguments += '-Fsr' }
 	if (!$fsrOn -and $frameGenAvailable -and [int]$settings.framegen -ge 2) { $arguments += @('-FrameGen', ([int]$settings.framegen - 1)) }
@@ -431,8 +448,14 @@ function Get-PlayCommand {
 	if (-not $settings.pad_speaker) { $sets += 'KYTY_DUALSENSE_SPEAKER_VOLUME=0' }
 	# KytyLauncher.exe's DLSS model (a preset letter; none: the DLSS version's own choice).
 	if ($dlss -and "$($settings.dlss_preset)" -cmatch '^[A-O]$') { $sets += "KYTY_DLSS_PRESET=$($settings.dlss_preset)" }
-	if ($dlss -and "$($settings.dlss_sharpness)" -in @('0.3', '0.6', '0.9')) { $sets += "KYTY_DLSS_SHARPNESS=$($settings.dlss_sharpness)" }
-	if ($fsrUpscaler -and "$($settings.fsr_sharpness)" -in @('0', '0.3', '0.9')) { $sets += "KYTY_FSR_SHARPNESS=$($settings.fsr_sharpness)" }
+	if ($dlss) {
+		$sharpness = if ("$($settings.dlss_sharpness)" -in @('0.3', '0.6', '0.9')) { $settings.dlss_sharpness } else { '0' }
+		$sets += "KYTY_DLSS_SHARPNESS=$sharpness"
+	}
+	if ($fsrUpscaler) {
+		$sharpness = if ("$($settings.fsr_sharpness)" -in @('0', '0.3', '0.9')) { $settings.fsr_sharpness } else { '0.6' }
+		$sets += "KYTY_FSR_SHARPNESS=$sharpness"
+	}
 	# KytyLauncher.exe's audio output the game is told (issue #207; none: a TV).
 	if ("$($settings.audio_output)" -cmatch '^(headphones|amplifier|soundbar)$') { $sets += "KYTY_AUDIO_OUTPUT=$($settings.audio_output)" }
 	# KytyLauncher.exe's extra options (Advanced page): their -Set pairs join (or replace) the launcher's own.
@@ -811,6 +834,15 @@ $qualityNote = New-Object System.Windows.Forms.Label -Property @{ Text = 'shorte
 $qualityTips = New-Object System.Windows.Forms.ToolTip
 $qualityTips.SetToolTip($quality, "Standard: the PS5's picture. With less than 12 GB of video memory, large textures leave out their largest level`n(half the size per side) so that they fit.`nLow: shorter sun shadows, simpler distant detail, textures half the size per side.`nLowest: shorter still, no ambient shadowing or torch shadows, textures a quarter the size per side.")
 Add-Row 'Graphics' @($quality, $qualityNote)
+$bloom = New-Object System.Windows.Forms.CheckBox -Property @{ Text = 'Bloom'; AutoSize = $true; Checked = !$settings.no_bloom }
+$vignette = New-Object System.Windows.Forms.CheckBox -Property @{ Text = 'Vignette'; AutoSize = $true; Checked = !$settings.no_vignette }
+$filmGrain = New-Object System.Windows.Forms.CheckBox -Property @{ Text = 'Film Grain'; AutoSize = $true; Checked = !$settings.no_film_grain }
+$motionBlur = New-Object System.Windows.Forms.CheckBox -Property @{ Text = 'Motion Blur'; AutoSize = $true; Checked = !$settings.no_motion_blur }
+$depthOfField = New-Object System.Windows.Forms.CheckBox -Property @{ Text = 'Depth of Field'; AutoSize = $true; Checked = !$settings.no_depth_of_field }
+Add-Row 'Post-processing (Demon''s Souls 1.07)' @($bloom, $vignette, $filmGrain, $motionBlur, $depthOfField)
+$chromaticAberration = New-Object System.Windows.Forms.CheckBox -Property @{ Text = 'Chromatic Aberration'; AutoSize = $true; Checked = $settings.chromatic_aberration }
+$lensDistortion = New-Object System.Windows.Forms.CheckBox -Property @{ Text = 'Lens Distortion'; AutoSize = $true; Checked = $settings.lens_distortion }
+Add-Row 'Lens effects' @($chromaticAberration, $lensDistortion)
 $frameGen = New-Object System.Windows.Forms.ComboBox -Property @{ DropDownStyle = 'DropDownList'; Width = 160; Enabled = $frameGenAvailable }
 $frameGen.Items.AddRange($frameGens)
 $frameGen.SelectedItem = if ($frameGenAvailable -and [int]$settings.framegen -ge 2) { "$([int]$settings.framegen)x" } else { 'Off' }
@@ -895,6 +927,13 @@ function Read-Form {
 	if ($renderForDlss) { $settings.render_dlss = $height } else { $settings.render = $height }
 	$settings.ratio      = ([string]$ratio.SelectedItem -split ' ')[0]
 	$settings.quality    = ([string]$quality.SelectedItem -split ' ')[0].ToLowerInvariant()
+	$settings.no_bloom   = !$bloom.Checked
+	$settings.no_vignette = !$vignette.Checked
+	$settings.no_film_grain = !$filmGrain.Checked
+	$settings.no_motion_blur = !$motionBlur.Checked
+	$settings.no_depth_of_field = !$depthOfField.Checked
+	$settings.chromatic_aberration = $chromaticAberration.Checked
+	$settings.lens_distortion = $lensDistortion.Checked
 	$settings.output     = @('auto', '4k', '1080p', '1440p')[[Math]::Max(0, $output.SelectedIndex)]
 	# (Kept as it was where the DLLs are missing.)
 	if ($frameGenAvailable) { $settings.framegen = if ($frameGen.SelectedIndex -gt 0) { $frameGen.SelectedIndex + 1 } else { 0 } }

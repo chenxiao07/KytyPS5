@@ -7,14 +7,8 @@
 // smoothly instead of clipped by the display. Applied to each pixel's largest channel, the others scaled with it: hue
 // and saturation kept. The same scaling as the blit it replaces (a linear filter).
 
-layout(set = 0, binding = 0) uniform sampler2D source_image;
-
-layout(push_constant) uniform Constants {
-	vec2  offset;         // the destination rectangle's top left, in pixels
-	vec2  scale;          // source texture coordinates per destination pixel
-	float source_peak_pq; // the frames' peak, PQ encoded (1.0: 10,000 nits)
-	float target_peak_pq; // the display's peak, PQ encoded (below source_peak_pq)
-} constants;
+#extension GL_GOOGLE_include_directive : require
+#include "present_sample.glsl"
 
 layout(location = 0) out vec4 color;
 
@@ -53,9 +47,22 @@ float Eetf(float e) {
 	return e1 * constants.source_peak_pq;
 }
 
+vec3 SdrToRec2020(vec3 rgb) {
+	rgb = clamp(rgb, 0.0, 1.0);
+	vec3 linear = mix(rgb / 12.92, pow((rgb + 0.055) / 1.055, vec3(2.4)), greaterThan(rgb, vec3(0.04045)));
+	const mat3 rec709_to_rec2020 = mat3(0.627404, 0.069097, 0.016391,
+	                                   0.329283, 0.919540, 0.088013,
+	                                   0.043313, 0.011362, 0.895595);
+	return (rec709_to_rec2020 * linear) * constants.sdr_white;
+}
+
 void main() {
-	vec2 uv     = (gl_FragCoord.xy - constants.offset) * constants.scale;
-	vec4 pixel  = textureLod(source_image, uv, 0.0);
+	vec4 pixel = SamplePresentFrame();
+	if (constants.sdr_white > 0.0) {
+		vec3 linear = SdrToRec2020(pixel.rgb);
+		color = vec4(LinearToPq(linear.r), LinearToPq(linear.g), LinearToPq(linear.b), pixel.a);
+		return;
+	}
 	vec3 linear = PqToLinear(pixel.rgb);
 	float peak  = max(max(linear.r, linear.g), linear.b);
 	if (peak > 0.0) {

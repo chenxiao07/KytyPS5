@@ -23,6 +23,7 @@
 #include "kernel/pthread.h"
 #include "libs/errno.h"
 #include "libs/libs.h"
+#include "loader/demonsSoulsPostProcessing.h"
 #include "loader/systemContent.h"
 
 #include <algorithm>
@@ -870,6 +871,7 @@ void VideoOutDriver::Impl::VblankBegin() {
 }
 
 void VideoOutDriver::Impl::VblankEnd() {
+	Loader::DemonsSoulsPostProcessing::Apply();
 	Common::LockGuard lock(m_mutex);
 	LiveCounters::Add(LiveCounters::Vblanks);
 

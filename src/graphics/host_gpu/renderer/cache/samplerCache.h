@@ -40,7 +40,7 @@ public:
 	vk::Sampler GetSampler(const ShaderSamplerResource& r, bool material);
 
 private:
-	using SamplerKey = std::array<uint32_t, 5>; // (the descriptor's words, then 1 for a material's biased one)
+	using SamplerKey = std::array<uint32_t, 5>; // The descriptor words, then flags for material LOD bias and filtering.
 
 	struct SamplerKeyHash {
 		std::size_t operator()(const SamplerKey& key) const {
