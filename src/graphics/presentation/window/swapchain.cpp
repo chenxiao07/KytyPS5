@@ -468,7 +468,7 @@ struct Presenter::Impl {
 #if defined(_WIN32)
 		// The display's refresh again (PresentDue): a window moved to another display, its mode or full screen changed (a
 		// TV between 60 and 120 Hz).
-		min_present_interval = std::chrono::nanoseconds {-1};
+		next_refresh_query = {};
 #endif
 	}
 
@@ -1036,32 +1036,54 @@ struct Presenter::Impl {
 	// Presents faster than the display refreshes only pile up in the compositor, and on Windows
 	// a present blocked there holds the driver's device lock (see Swapchain::Present).
 	std::chrono::steady_clock::time_point last_present {};
-	std::chrono::nanoseconds              min_present_interval {-1}; // -1: not queried yet
+	std::chrono::steady_clock::time_point next_refresh_query {};
+	std::chrono::nanoseconds              min_present_interval {};
+
+	void UpdateDisplayRefresh(std::chrono::steady_clock::time_point now) {
+		if (now < next_refresh_query) return;
+		int refresh = 0;
+		const char* source = "Windows";
+		SDL_SysWMinfo info {};
+		SDL_VERSION(&info.version);
+		if (window.window != nullptr && SDL_GetWindowWMInfo(window.window, &info) == SDL_TRUE &&
+		    info.subsystem == SDL_SYSWM_WINDOWS) {
+			refresh = LocalPlatform::DisplayRefreshHz(info.info.win.window);
+		}
+		if (refresh <= 0) {
+			SDL_DisplayMode mode {};
+			const int display = window.window != nullptr ? SDL_GetWindowDisplayIndex(window.window) : -1;
+			if (display >= 0 && SDL_GetCurrentDisplayMode(display, &mode) == 0) refresh = mode.refresh_rate;
+			source = "SDL";
+		}
+		const auto interval = std::chrono::nanoseconds(refresh > 0 ? 1000000000LL / refresh : 0);
+		if (next_refresh_query == std::chrono::steady_clock::time_point {} || interval != min_present_interval) {
+			if (refresh > 0) {
+				std::printf("Presents limited to the display refresh: %d Hz (%s); virtual vblank: %u Hz\n",
+				            refresh, source, Config::GetVblankFrequency());
+			} else {
+				std::printf("Display refresh unavailable; virtual vblank: %u Hz\n", Config::GetVblankFrequency());
+			}
+			std::fflush(stdout);
+		}
+		min_present_interval = interval;
+		next_refresh_query = now + std::chrono::seconds(2);
+	}
 
 	// When PresentDue lets the next present go ahead.
 	[[nodiscard]] std::chrono::steady_clock::time_point NextPresentDue() {
-		(void)PresentDue(false); // (the display's refresh, queried once)
+		UpdateDisplayRefresh(std::chrono::steady_clock::now());
 		return min_present_interval.count() > 0 ? last_present + min_present_interval * 3 / 4
 		                                         : std::chrono::steady_clock::time_point {};
 	}
 
-	// `commit`: the present goes ahead now (the next one is timed from it).
-	[[nodiscard]] bool PresentDue(bool commit = true) {
-		if (min_present_interval.count() < 0) {
-			SDL_DisplayMode mode {};
-			const int       display = window.window != nullptr ? SDL_GetWindowDisplayIndex(window.window) : -1;
-			const int       refresh =
-			    display >= 0 && SDL_GetCurrentDisplayMode(display, &mode) == 0 ? mode.refresh_rate : 0;
-			min_present_interval = std::chrono::nanoseconds(refresh > 0 ? 1000000000LL / refresh : 0);
-			// (In release logs too: a refresh read wrong limits what is shown, the game's own frame rate unchanged; #129.)
-			std::printf("Presents limited to the display refresh: %d Hz\n", refresh);
-			std::fflush(stdout);
-		}
+	// Time the next present from the one that goes ahead now.
+	[[nodiscard]] bool PresentDue() {
 		const auto now = std::chrono::steady_clock::now();
+		UpdateDisplayRefresh(now);
 		// A quarter of the interval as slack: a 60 Hz guest on a 60 Hz display flips at the same
 		// rate, and with jitter every third present came a little early (40 fps shown).
 		if (min_present_interval.count() > 0 && now - last_present < min_present_interval * 3 / 4) return false;
-		if (commit) last_present = now;
+		last_present = now;
 		return true;
 	}
 #endif
