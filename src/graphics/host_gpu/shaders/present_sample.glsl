@@ -8,6 +8,7 @@ layout(push_constant) uniform Constants {
 	float aberration;
 	float dither_step;
 	vec2 horizontal_bounds;
+	float sdr_white; // SDR white on an HDR output, relative to 10,000 nits
 } constants;
 
 vec4 SamplePresentFrame() {

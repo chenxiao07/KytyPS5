@@ -388,7 +388,7 @@ public:
 	// `target` (Linux frame generation): the frame finished into that image (the swapchain's size and format; its
 	// `target_view` for the system overlay) instead of the acquired swapchain image, left in the general layout.
 	void                 RecordPresentCommands(CommandBuffer& command, VulkanImage& source, vk::ImageView source_view,
-	                                           bool draw_system_overlay, bool scene, bool menu,
+	                                           bool draw_system_overlay, bool scene, bool menu, bool source_hdr,
 	                                           const FrameGen::FrameInputs* fsr_inputs = nullptr,
 	                                           VulkanImage* target = nullptr, vk::ImageView target_view = nullptr);
 	// The acquired swapchain image made a copy of `source` (the swapchain's size and format, general layout) and left for
@@ -403,10 +403,10 @@ public:
 	[[nodiscard]] vk::Format Format() const noexcept { return m_format; }
 	[[nodiscard]] vk::Extent2D Extent() const noexcept { return m_extent; }
 	[[nodiscard]] bool IsHdrSupported() const noexcept { return m_hdr_supported.load(std::memory_order_relaxed); }
-	// The guest's frames are PQ (true) or SDR; true when the swapchain must be recreated for it.
+	// True when the next frame requires a different output color space.
 	[[nodiscard]] bool SetHdr(bool hdr) {
 		m_hdr_requested = hdr;
-		return m_hdr_active != (hdr && IsHdrSupported());
+		return m_hdr_active != (IsHdrSupported() && (hdr || m_fullscreen_hdr));
 	}
 	// Where RecordPresentCommands put the frame in the swapchain image.
 	[[nodiscard]] vk::Rect2D PresentRegion() const noexcept { return m_present_region; }
@@ -419,7 +419,7 @@ private:
 	// Samples the source over m_present_region when SDR output needs dithering, HDR output needs tone mapping,
 	// or the user opts into chromatic aberration. Otherwise fall back to the transfer blit.
 	bool RecordPresentCopy(vk::CommandBuffer command, VulkanImage& source, vk::ImageView source_view,
-	                        vk::Image dst_image, vk::ImageView dst_view, uint32_t src_x, uint32_t src_w);
+	                        vk::Image dst_image, vk::ImageView dst_view, uint32_t src_x, uint32_t src_w, bool source_hdr);
 
 	WindowContext&              m_window;
 	vk::SwapchainKHR            m_handle = nullptr;
@@ -428,6 +428,9 @@ private:
 	std::atomic_bool            m_fifo {true};
 	bool                        m_hdr_requested = false;
 	bool                        m_hdr_active    = false;
+	bool                        m_fullscreen_hdr = false;
+	bool                        m_sdr_conversion_failed = false;
+	float                       m_sdr_white_nits = 80.0f;
 	vk::Extent2D                m_extent {};
 	std::vector<vk::Image>      m_images;
 	std::vector<vk::ImageView>  m_image_views;
@@ -927,7 +930,7 @@ struct Presenter::Impl {
 				    (static_cast<float>(hud->drawn.offset.y - region.offset.y) + static_cast<float>(hud->drawn.extent.height) + margin) / h);
 			}
 			// (With the frame's inputs FSR 3 built in gets its HUD-less image too: FrameGen::RecordHudless.)
-			swapchain.RecordPresentCommands(command, frame.image, frame.view, draw_system_overlay, frame.scene, frame.menu,
+			swapchain.RecordPresentCommands(command, frame.image, frame.view, draw_system_overlay, frame.scene, frame.menu, frame.hdr,
 			                                frame.fg.valid && !frame.reusing_last ? &frame.fg : nullptr, &composed,
 			                                composed_view);
 			if (FrameGen::HudlessOn() && !frame.reusing_last) {
@@ -1164,8 +1167,8 @@ HdrPresentTonemap PresentTonemap() {
 }
 } // namespace
 
-// --hdr: an HDR10 (ST 2084 PQ) surface format the presentation blit can write. The swapchain uses it
-// while the guest's frames are PQ; SDR frames (and before the first PQ frame) keep an SDR swapchain.
+// --hdr: select an HDR10 (ST 2084 PQ) surface format the presenter can write.
+// Windows fullscreen keeps this format through menus and videos that supply SDR frames.
 vk::SurfaceFormatKHR Swapchain::SelectFormat() {
 	if (Config::HdrEnabled()) UpdateHdrLuminance(m_window.window);
 	const auto& formats    = m_window.surface_capabilities.formats;
@@ -1181,7 +1184,18 @@ vk::SurfaceFormatKHR Swapchain::SelectFormat() {
 		std::fflush(stdout);
 	}
 	m_hdr_supported.store(supported, std::memory_order_relaxed);
-	m_hdr_active = m_hdr_requested && supported;
+#if defined(_WIN32)
+	m_fullscreen_hdr = supported && !m_sdr_conversion_failed &&
+	                   (SDL_GetWindowFlags(m_window.window) & SDL_WINDOW_FULLSCREEN) != 0;
+	if (m_fullscreen_hdr) {
+		SDL_SysWMinfo info {};
+		SDL_VERSION(&info.version);
+		if (SDL_GetWindowWMInfo(m_window.window, &info) == SDL_TRUE && info.subsystem == SDL_SYSWM_WINDOWS) {
+			m_sdr_white_nits = LocalPlatform::DisplaySdrWhiteNits(info.info.win.window);
+		}
+	}
+#endif
+	m_hdr_active = supported && (m_hdr_requested || m_fullscreen_hdr);
 	if (m_hdr_active) {
 		return *hdr_format;
 	}
@@ -1304,6 +1318,9 @@ void Swapchain::Create() {
 	EXIT_IF(m_handle == nullptr);
 	if (Config::HdrEnabled()) {
 		std::printf("Vulkan presentation: %s\n", m_hdr_active ? "HDR10 (PQ)" : "SDR");
+		if (m_fullscreen_hdr) {
+			std::printf("Fullscreen HDR: stable HDR10 output, SDR reference white %.0f nits\n", m_sdr_white_nits);
+		}
 		std::fflush(stdout);
 	}
 
@@ -1482,26 +1499,30 @@ static bool PresentDither() {
 }
 
 bool Swapchain::RecordPresentCopy(vk::CommandBuffer command, VulkanImage& source, vk::ImageView source_view,
-                                   vk::Image dst_image, vk::ImageView dst_view, uint32_t src_x, uint32_t src_w) {
+                                   vk::Image dst_image, vk::ImageView dst_view, uint32_t src_x, uint32_t src_w, bool source_hdr) {
 	// Where the blit rounds away bits the frame has: a 10-bit (or half-float) frame into an 8-bit image (not HDR's 10-bit).
 	const bool deep = source.format == vk::Format::eA2B10G10R10UnormPack32 ||
 	                  source.format == vk::Format::eA2R10G10B10UnormPack32 ||
 	                  source.format == vk::Format::eR16G16B16A16Sfloat;
-	// A PQ frame on the HDR10 swapchain (it is one only while the frames are PQ): its highlights fitted to the display.
-	const auto tonemap = m_hdr_active && IsHdrSwapchainFormat(m_format) && IsHdrSwapchainFormat(source.format)
+	const bool sdr_to_hdr = m_hdr_active && !source_hdr;
+	const auto tonemap = m_hdr_active && source_hdr && IsHdrSwapchainFormat(source.format)
 	                         ? PresentTonemap()
 	                         : HdrPresentTonemap {};
+	const bool hdr_shader = sdr_to_hdr || tonemap.on;
 	const bool dither = deep && (m_format == vk::Format::eB8G8R8A8Unorm || m_format == vk::Format::eR8G8B8A8Unorm) &&
 	                    PresentDither();
 	static const bool aberration = [] {
 		const char* value = std::getenv("KYTY_CHROMATIC_ABERRATION");
 		return value != nullptr && std::string_view(value) == "1";
 	}();
-	if (source_view == nullptr || dst_view == nullptr || (!tonemap.on && !dither && !aberration)) return false;
-	if (tonemap.on ? m_tonemap_failed : m_dither_failed) return false;
+	if (source_view == nullptr || dst_view == nullptr || (!hdr_shader && !dither && !aberration)) return false;
+	if (hdr_shader ? m_tonemap_failed : m_dither_failed) return false;
 	auto& device = m_window.graphic_ctx.device;
-	auto  fail   = [this, &tonemap](const char* what) {
-		if (tonemap.on) {
+	auto  fail   = [this, hdr_shader, sdr_to_hdr](const char* what) {
+		if (sdr_to_hdr) {
+			std::printf("Presenter: SDR-to-HDR conversion unavailable (%s failed)\n", what);
+			m_tonemap_failed = true;
+		} else if (hdr_shader) {
 			std::printf("Presenter: no HDR tone mapping (%s failed): HDR frames shown as they are\n", what);
 			m_tonemap_failed = true;
 		} else {
@@ -1533,7 +1554,7 @@ bool Swapchain::RecordPresentCopy(vk::CommandBuffer command, VulkanImage& source
 			return fail("descriptor set layout");
 		vk::PushConstantRange range {};
 		range.stageFlags = vk::ShaderStageFlagBits::eFragment;
-		range.size       = 10 * sizeof(float); // Constants in present_sample.glsl
+		range.size       = 11 * sizeof(float); // Constants in present_sample.glsl
 		vk::PipelineLayoutCreateInfo layout {};
 		layout.setLayoutCount         = 1;
 		layout.pSetLayouts            = &m_dither_set_layout;
@@ -1542,12 +1563,12 @@ bool Swapchain::RecordPresentCopy(vk::CommandBuffer command, VulkanImage& source
 		if (device.createPipelineLayout(&layout, nullptr, &m_dither_layout) != vk::Result::eSuccess)
 			return fail("pipeline layout");
 	}
-	auto& pipeline = m_dither_pipelines[{m_format, tonemap.on}];
+	auto& pipeline = m_dither_pipelines[{m_format, hdr_shader}];
 	if (pipeline == nullptr) {
 		std::array<vk::ShaderModule, 2> modules {};
 		const std::array<std::pair<const uint32_t*, size_t>, 2> code {
 		    std::pair {GPU_BLIT_FS_TRIANGLE_SPV, std::size(GPU_BLIT_FS_TRIANGLE_SPV)},
-		    tonemap.on ? std::pair {PRESENT_HDR_TONEMAP_SPV, std::size(PRESENT_HDR_TONEMAP_SPV)}
+		    hdr_shader ? std::pair {PRESENT_HDR_TONEMAP_SPV, std::size(PRESENT_HDR_TONEMAP_SPV)}
 		               : std::pair {PRESENT_DITHER_SPV, std::size(PRESENT_DITHER_SPV)}};
 		bool made = true;
 		for (size_t i = 0; i < modules.size() && made; ++i) {
@@ -1608,11 +1629,7 @@ bool Swapchain::RecordPresentCopy(vk::CommandBuffer command, VulkanImage& source
 			pipeline = nullptr;
 			return fail("pipeline");
 		}
-		if (tonemap.on) {
-			std::printf("Presenter: HDR highlights up to %.0f nits fitted to the display's %.0f (BT.2390; --hdr-source-nits 0: "
-			            "shown as they are)\n",
-			            tonemap.source_nits, tonemap.target_nits);
-		} else if (dither) {
+		if (dither) {
 			std::printf("Presenter: 10-bit frames dithered into the 8-bit swapchain image (KYTY_PRESENT_DITHER=0: rounded)\n");
 		}
 		std::fflush(stdout);
@@ -1669,7 +1686,7 @@ bool Swapchain::RecordPresentCopy(vk::CommandBuffer command, VulkanImage& source
 	write.pImageInfo      = &sampled;
 	command.pushDescriptorSetKHR(vk::PipelineBindPoint::eGraphics, m_dither_layout, 0, 1, &write);
 	// The mapping matches the transfer blit. The bounds keep the shifted samples within the visible crop.
-	const std::array<float, 10> constants {viewport.x - static_cast<float>(src_x) * viewport.width / static_cast<float>(src_w),
+	const std::array<float, 11> constants {viewport.x - static_cast<float>(src_x) * viewport.width / static_cast<float>(src_w),
 	                                      viewport.y,
 	                                      static_cast<float>(src_w) / static_cast<float>(source.extent.width) / viewport.width,
 	                                      1.0f / viewport.height,
@@ -1678,10 +1695,24 @@ bool Swapchain::RecordPresentCopy(vk::CommandBuffer command, VulkanImage& source
 	                                      aberration ? 0.003f : 0.0f,
 	                                      dither ? 1.0f / 255.0f : 0.0f,
 	                                      static_cast<float>(src_x) / source.extent.width,
-	                                      static_cast<float>(src_x + src_w) / source.extent.width};
+	                                      static_cast<float>(src_x + src_w) / source.extent.width,
+	                                      sdr_to_hdr ? m_sdr_white_nits / 10000.0f : 0.0f};
 	command.pushConstants(m_dither_layout, vk::ShaderStageFlagBits::eFragment, 0, sizeof(constants), constants.data());
 	command.draw(3, 1, 0, 0);
 	command.endRendering();
+	static bool reported_conversion = false, reported_tonemap = false;
+	if (sdr_to_hdr && !reported_conversion) {
+		std::printf("Presenter: SDR frames converted to HDR10 at %.0f nits reference white\n", m_sdr_white_nits);
+		std::fflush(stdout);
+		reported_conversion = true;
+	}
+	if (tonemap.on && !reported_tonemap) {
+		std::printf("Presenter: HDR highlights up to %.0f nits fitted to the display's %.0f (BT.2390; --hdr-source-nits 0: "
+		            "shown as they are)\n",
+		            tonemap.source_nits, tonemap.target_nits);
+		std::fflush(stdout);
+		reported_tonemap = true;
+	}
 	if (aberration) {
 		static bool reported = false;
 		if (!reported) {
@@ -1704,7 +1735,7 @@ bool Swapchain::RecordPresentCopy(vk::CommandBuffer command, VulkanImage& source
 }
 
 void Swapchain::RecordPresentCommands(CommandBuffer& command, VulkanImage& source, vk::ImageView source_view,
-                                      bool draw_system_overlay, bool scene, bool menu,
+                                      bool draw_system_overlay, bool scene, bool menu, bool source_hdr,
                                       const FrameGen::FrameInputs* fsr_inputs, VulkanImage* target,
                                       vk::ImageView target_view) {
 	if (source.state.layout != vk::ImageLayout::eTransferSrcOptimal) {
@@ -1810,9 +1841,18 @@ void Swapchain::RecordPresentCommands(CommandBuffer& command, VulkanImage& sourc
 	region.dstOffsets[1].x               = dst_x + dst_w;
 	region.dstOffsets[1].y               = dst_y + dst_h;
 	region.dstOffsets[1].z               = 1;
-	if (!RecordPresentCopy(vk_command, source, source_view, dst_image, dst_view, src_x, src_w)) {
-		vk_command.blitImage(source.image, vk::ImageLayout::eTransferSrcOptimal, dst_image,
-		                     vk::ImageLayout::eTransferDstOptimal, 1, &region, vk::Filter::eLinear);
+	if (!RecordPresentCopy(vk_command, source, source_view, dst_image, dst_view, src_x, src_w, source_hdr)) {
+		if (m_hdr_active && !source_hdr) {
+			// Present black after a failed conversion, then restore per-frame color space selection.
+			m_sdr_conversion_failed = true;
+			m_fullscreen_hdr = false;
+			const vk::ClearColorValue black {std::array<float, 4> {0.0f, 0.0f, 0.0f, 1.0f}};
+			vk_command.clearColorImage(dst_image, vk::ImageLayout::eTransferDstOptimal, &black, 1,
+			                           &to_transfer.subresourceRange);
+		} else {
+			vk_command.blitImage(source.image, vk::ImageLayout::eTransferSrcOptimal, dst_image,
+			                     vk::ImageLayout::eTransferDstOptimal, 1, &region, vk::Filter::eLinear);
+		}
 	}
 	// KYTY_FRAMEGEN_BACKEND=fsr: the HUD-less image from this, before the system overlay (which counts as HUD then); the
 	// Windows backend's of the swapchain image, FSR 3 built in's of the composed frame (`target`).
@@ -2220,7 +2260,7 @@ void Presenter::Present(Frame& frame, bool reuse) {
 	const auto overlay_visual = GetSystemOverlayVisualState();
 	auto&      swapchain  = m_impl->swapchain;
 	auto*      hud        = m_impl->UpdateHud(reuse);
-	// The guest's own frames choose the color space (PQ or SDR); black and blank flips keep the current one.
+	// Track the guest color space (PQ or SDR). Blank flips keep the current output.
 	if (!frame.blank && swapchain.SetHdr(frame.hdr)) {
 		m_impl->RecoverSwapchain(Swapchain::Status::Recreate);
 	}
@@ -2259,7 +2299,7 @@ void Presenter::Present(Frame& frame, bool reuse) {
 				    (static_cast<float>(hud->drawn.offset.x - region.offset.x) + static_cast<float>(hud->drawn.extent.width) + margin) / w,
 				    (static_cast<float>(hud->drawn.offset.y - region.offset.y) + static_cast<float>(hud->drawn.extent.height) + margin) / h);
 			}
-			swapchain.RecordPresentCommands(command, frame.image, frame.view, draw_system_overlay, frame.scene, frame.menu,
+			swapchain.RecordPresentCommands(command, frame.image, frame.view, draw_system_overlay, frame.scene, frame.menu, frame.hdr,
 			                                fsr_inputs);
 			if (FrameGen::OwnsSwapchain()) {
 				FrameGen::RecordPrepare(m_impl->window.graphic_ctx, command.Handle(), fsr_inputs, swapchain.PresentRegion());

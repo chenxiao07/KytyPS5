@@ -47,8 +47,22 @@ float Eetf(float e) {
 	return e1 * constants.source_peak_pq;
 }
 
+vec3 SdrToRec2020(vec3 rgb) {
+	rgb = clamp(rgb, 0.0, 1.0);
+	vec3 linear = mix(rgb / 12.92, pow((rgb + 0.055) / 1.055, vec3(2.4)), greaterThan(rgb, vec3(0.04045)));
+	const mat3 rec709_to_rec2020 = mat3(0.627404, 0.069097, 0.016391,
+	                                   0.329283, 0.919540, 0.088013,
+	                                   0.043313, 0.011362, 0.895595);
+	return (rec709_to_rec2020 * linear) * constants.sdr_white;
+}
+
 void main() {
-	vec4 pixel  = SamplePresentFrame();
+	vec4 pixel = SamplePresentFrame();
+	if (constants.sdr_white > 0.0) {
+		vec3 linear = SdrToRec2020(pixel.rgb);
+		color = vec4(LinearToPq(linear.r), LinearToPq(linear.g), LinearToPq(linear.b), pixel.a);
+		return;
+	}
 	vec3 linear = PqToLinear(pixel.rgb);
 	float peak  = max(max(linear.r, linear.g), linear.b);
 	if (peak > 0.0) {
