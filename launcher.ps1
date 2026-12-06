@@ -48,6 +48,8 @@ $safeGpuTip = "Prevents the crashes and blue screens that come from the graphics
 
 $settings = [ordered]@{ game = ''; resolution = '2560x1440'; fullscreen = $false; aspect = $true; language = 1; redzone = $true; cheats = $false;
 	ecores = $false; fps120 = $false; render = 1440; ratio = '16:9'; quality = 'standard'; vsync = $false; hdr = $false; framegen = 0
+	no_bloom = $false; no_vignette = $false
+	no_film_grain = $false; no_motion_blur = $false; no_depth_of_field = $false
 	hud = 0; streamline = ''; safegpu = $false; upscaler = ''; render_dlss = 1080; fsr = $false; output = 'auto'
 	lowlatency = $false; present_direct = $false; vrr_flips = $false; antilag = $false; keep_resident = $false; fps30 = $false; mode4 = $false; pad_speaker = $true
 	extra_args = ''; dlss_preset = ''; dlss_sharpness = ''; fsr_sharpness = ''; gpu = ''; output_auto = $true; audio_output = '' }
@@ -397,6 +399,11 @@ function Get-PlayCommand {
 	$height = if ($dlss -or $fsrUpscaler) { [int]$settings.render_dlss } else { [int]$settings.render }
 	if ($height -gt 0) { $arguments += @('-RenderHeight', $height) }
 	if ($settings.ratio -in '21:9', '32:9') { $arguments += @('-Aspect', $settings.ratio) }
+	if ($settings.no_bloom) { $arguments += '-NoBloom' }
+	if ($settings.no_vignette) { $arguments += '-NoVignette' }
+	if ($settings.no_film_grain) { $arguments += '-NoFilmGrain' }
+	if ($settings.no_motion_blur) { $arguments += '-NoMotionBlur' }
+	if ($settings.no_depth_of_field) { $arguments += '-NoDepthOfField' }
 	if ($settings.quality -in 'low', 'lowest') {
 		$arguments += @('-Quality', $settings.quality, '-TextureReduce', $(if ($settings.quality -eq 'lowest') { 2 } else { 1 }))
 	}
@@ -811,6 +818,12 @@ $qualityNote = New-Object System.Windows.Forms.Label -Property @{ Text = 'shorte
 $qualityTips = New-Object System.Windows.Forms.ToolTip
 $qualityTips.SetToolTip($quality, "Standard: the PS5's picture. With less than 12 GB of video memory, large textures leave out their largest level`n(half the size per side) so that they fit.`nLow: shorter sun shadows, simpler distant detail, textures half the size per side.`nLowest: shorter still, no ambient shadowing or torch shadows, textures a quarter the size per side.")
 Add-Row 'Graphics' @($quality, $qualityNote)
+$bloom = New-Object System.Windows.Forms.CheckBox -Property @{ Text = 'Bloom'; AutoSize = $true; Checked = !$settings.no_bloom }
+$vignette = New-Object System.Windows.Forms.CheckBox -Property @{ Text = 'Vignette'; AutoSize = $true; Checked = !$settings.no_vignette }
+$filmGrain = New-Object System.Windows.Forms.CheckBox -Property @{ Text = 'Film Grain'; AutoSize = $true; Checked = !$settings.no_film_grain }
+$motionBlur = New-Object System.Windows.Forms.CheckBox -Property @{ Text = 'Motion Blur'; AutoSize = $true; Checked = !$settings.no_motion_blur }
+$depthOfField = New-Object System.Windows.Forms.CheckBox -Property @{ Text = 'Depth of Field'; AutoSize = $true; Checked = !$settings.no_depth_of_field }
+Add-Row 'Post-processing (Demon''s Souls 1.07)' @($bloom, $vignette, $filmGrain, $motionBlur, $depthOfField)
 $frameGen = New-Object System.Windows.Forms.ComboBox -Property @{ DropDownStyle = 'DropDownList'; Width = 160; Enabled = $frameGenAvailable }
 $frameGen.Items.AddRange($frameGens)
 $frameGen.SelectedItem = if ($frameGenAvailable -and [int]$settings.framegen -ge 2) { "$([int]$settings.framegen)x" } else { 'Off' }
@@ -895,6 +908,11 @@ function Read-Form {
 	if ($renderForDlss) { $settings.render_dlss = $height } else { $settings.render = $height }
 	$settings.ratio      = ([string]$ratio.SelectedItem -split ' ')[0]
 	$settings.quality    = ([string]$quality.SelectedItem -split ' ')[0].ToLowerInvariant()
+	$settings.no_bloom   = !$bloom.Checked
+	$settings.no_vignette = !$vignette.Checked
+	$settings.no_film_grain = !$filmGrain.Checked
+	$settings.no_motion_blur = !$motionBlur.Checked
+	$settings.no_depth_of_field = !$depthOfField.Checked
 	$settings.output     = @('auto', '4k', '1080p', '1440p')[[Math]::Max(0, $output.SelectedIndex)]
 	# (Kept as it was where the DLLs are missing.)
 	if ($frameGenAvailable) { $settings.framegen = if ($frameGen.SelectedIndex -gt 0) { $frameGen.SelectedIndex + 1 } else { 0 } }

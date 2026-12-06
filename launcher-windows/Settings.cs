@@ -40,6 +40,8 @@ sealed class Settings {
 		new object[] {"audio_output", ""},
 		// (Display page: with 21:9 or 32:9 the movies, the title and the loading screens at 16:9 between black bars.)
 		new object[] {"wide_bars", false},
+		new object[] {"no_bloom", false}, new object[] {"no_vignette", false},
+		new object[] {"no_film_grain", false}, new object[] {"no_motion_blur", false}, new object[] {"no_depth_of_field", false},
 	};
 
 	readonly string path;

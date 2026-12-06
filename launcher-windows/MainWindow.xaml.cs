@@ -70,7 +70,7 @@ partial class MainWindow : Window {
 	// The Sharpening row's value for each upscaler ("0" to "0.9"), and the upscaler whose value it shows.
 	string dlssSharpness = "0", fsrSharpness = "0.6", sharpnessShown = "";
 	CheckBox fullscreen, aspect, wideBars, hdr, fps120, vsync, lowLatency, fsr, cheats, redzone, safeGpu, ecores, presentDirect, vrrFlips,
-		antiLag, keepResident, fps30, mode4, padSpeaker, reopenLauncher, keyboardPrompts;
+		antiLag, keepResident, fps30, mode4, padSpeaker, reopenLauncher, keyboardPrompts, bloom, vignette, filmGrain, motionBlur, depthOfField;
 	TextBlock mode4Desc; // (what it does, or why it is not offered: UpdateMode4)
 	TextBlock renderNote, outputNote, upscalerNote, frameGenNote, streamlineText, cheatState, bannerTitle, bannerLine, storeLine;
 	Image banner;
@@ -592,6 +592,11 @@ partial class MainWindow : Window {
 		var qualityValue = S.Str("quality").ToLowerInvariant();
 		var qualities = new[] { new Choice(T("quality.standard"), "standard"), new Choice(T("quality.low"), "low"), new Choice(T("quality.lowest"), "lowest") };
 		quality = Combo(qualities, Math.Max(0, Array.FindIndex(qualities, c => (string)c.Value == qualityValue)));
+		bloom = Switch(!S.Bool("no_bloom"));
+		vignette = Switch(!S.Bool("no_vignette"));
+		filmGrain = Switch(!S.Bool("no_film_grain"));
+		motionBlur = Switch(!S.Bool("no_motion_blur"));
+		depthOfField = Switch(!S.Bool("no_depth_of_field"));
 
 		var gens = new List<Choice> { new Choice(T("framegen.off"), 0) };
 		for (int x = 2; x <= 6; x++) gens.Add(new Choice(x + "x", x));
@@ -616,6 +621,11 @@ partial class MainWindow : Window {
 			Row("sharpen", sharpness, Desc(T("sharpen.desc"))),
 			Section("graphics.detail"),
 			Row("quality", quality, Desc(T("quality.desc"))),
+			Row("bloom", bloom, Desc(T("bloom.desc"))),
+			Row("vignette", vignette, Desc(T("vignette.desc"))),
+			Row("filmgrain", filmGrain, Desc(T("filmgrain.desc"))),
+			Row("motionblur", motionBlur, Desc(T("motionblur.desc"))),
+			Row("depthoffield", depthOfField, Desc(T("depthoffield.desc"))),
 			Section("graphics.fg"),
 			Row("framegen", frameGen, frameGenNote),
 			Row("streamline", Horizontal(chooseStreamline, streamlineText), Desc(T("streamline.desc"))),
@@ -1011,6 +1021,11 @@ partial class MainWindow : Window {
 		S.Set(renderForDlss ? "render_dlss" : "render", SelectedRender());
 		S.Set("ratio", Ratio());
 		S.Set("quality", Value(quality) as string ?? "standard");
+		S.Set("no_bloom", bloom.IsChecked != true);
+		S.Set("no_vignette", vignette.IsChecked != true);
+		S.Set("no_film_grain", filmGrain.IsChecked != true);
+		S.Set("no_motion_blur", motionBlur.IsChecked != true);
+		S.Set("no_depth_of_field", depthOfField.IsChecked != true);
 		S.Set("output", Value(output) as string ?? "auto");
 		// (Kept as they were where the DLLs are missing.)
 		if (context.FrameGenAvailable) S.Set("framegen", frameGen.SelectedIndex > 0 ? frameGen.SelectedIndex + 1 : 0);

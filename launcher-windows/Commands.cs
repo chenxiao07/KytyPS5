@@ -113,6 +113,11 @@ sealed class Commands {
 		var height = dlss || FsrUpscaler ? S.Int("render_dlss") : S.Int("render");
 		if (height > 0) arguments.AddRange(new[] { "-RenderHeight", Number(height) });
 		if (wide) arguments.AddRange(new[] { "-Aspect", ratio });
+		if (S.Bool("no_bloom")) arguments.Add("-NoBloom");
+		if (S.Bool("no_vignette")) arguments.Add("-NoVignette");
+		if (S.Bool("no_film_grain")) arguments.Add("-NoFilmGrain");
+		if (S.Bool("no_motion_blur")) arguments.Add("-NoMotionBlur");
+		if (S.Bool("no_depth_of_field")) arguments.Add("-NoDepthOfField");
 		var quality = S.Str("quality").ToLowerInvariant();
 		if (quality == "low" || quality == "lowest") arguments.AddRange(new[] { "-Quality", quality, "-TextureReduce", quality == "lowest" ? "2" : "1" });
 		var fsrOn = context.FsrAvailable && S.Bool("fsr");

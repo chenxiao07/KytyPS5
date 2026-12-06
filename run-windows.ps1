@@ -96,6 +96,11 @@ param(
 	[int]$OutputHeight = 0,
 	[string]$Aspect = '',
 	[string]$Quality = '',
+	[switch]$NoBloom,
+	[switch]$NoVignette,
+	[switch]$NoFilmGrain,
+	[switch]$NoMotionBlur,
+	[switch]$NoDepthOfField,
 	[ValidateSet('', 'off')][string]$Antialiasing = '',
 	[string]$TextureReduce = '',
 	[string[]]$Set = @(),
@@ -353,6 +358,11 @@ if ($Quality -and $Quality -ne 'standard') {
 		$environment['KYTY_GAME_CONVARS'] = (@($environment['KYTY_GAME_CONVARS'], $qualityConvars[$Quality]) | Where-Object { $_ }) -join ';'
 	}
 }
+if ($NoBloom) { $environment['KYTY_NO_BLOOM'] = '1' }
+if ($NoVignette) { $environment['KYTY_NO_VIGNETTE'] = '1' }
+if ($NoFilmGrain) { $environment['KYTY_NO_FILM_GRAIN'] = '1' }
+if ($NoMotionBlur) { $environment['KYTY_NO_MOTION_BLUR'] = '1' }
+if ($NoDepthOfField) { $environment['KYTY_NO_DEPTH_OF_FIELD'] = '1' }
 # -Antialiasing off (issue #220): Demon's Souls' TAA off (r_aaMethod 0) and its projection jitter with it, which TAA
 # alone left on: a still scene's edges moved from frame to frame (8.5% of its pixels changed, 1% with the jitter off).
 # Not with -Upscaler: DLSS and FSR take the game's PS5 Pro path, whose upscaler is the anti-aliasing.

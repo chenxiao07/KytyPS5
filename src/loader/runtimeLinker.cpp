@@ -23,6 +23,7 @@
 #include "loader/demonsSoulsLanguages.h"
 #include "loader/demonsSoulsCopy.h"
 #include "loader/demonsSoulsGpuPages.h"
+#include "loader/demonsSoulsPostProcessing.h"
 #include "loader/demonsSoulsRenderSize.h"
 #include "loader/demonsSoulsSceneGuard.h"
 #include "loader/demonsSoulsHdOutput.h"
@@ -1635,6 +1636,7 @@ void RuntimeLinker::Execute(const std::filesystem::path& game_patch) {
 	DemonsSoulsSuperResolution::Install(m_programs.empty() ? nullptr : m_programs.front());
 	DemonsSoulsHdOutput::Install(m_programs.empty() ? nullptr : m_programs.front());
 	DemonsSoulsRenderSize::Install(m_programs.empty() ? nullptr : m_programs.front());
+	DemonsSoulsPostProcessing::Install(m_programs.empty() ? nullptr : m_programs.front());
 	DemonsSoulsSceneGuard::Install(m_programs.empty() ? nullptr : m_programs.front());
 	DemonsSoulsTouchGuard::Install(m_programs.empty() ? nullptr : m_programs.front());
 	DemonsSoulsLoaderGuard::Install(m_programs.empty() ? nullptr : m_programs.front());
@@ -1679,6 +1681,7 @@ void RuntimeLinker::Clear() {
 	DemonsSoulsPageFree::Clear();
 	DemonsSoulsCopy::Clear();
 	DemonsSoulsGpuPages::Clear();
+	DemonsSoulsPostProcessing::Clear();
 
 	for (auto* p: m_programs) {
 		DeleteProgram(p);
