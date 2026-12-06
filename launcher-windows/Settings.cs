@@ -16,6 +16,7 @@ sealed class Settings {
 		new object[] {"aspect", true}, new object[] {"language", 1}, new object[] {"redzone", true},
 		new object[] {"cheats", false}, new object[] {"ecores", false}, new object[] {"fps120", false},
 		new object[] {"render", 1440}, new object[] {"ratio", "16:9"}, new object[] {"quality", "standard"},
+		new object[] {"geometry_detail", 0}, new object[] {"shadow_distance", 0}, new object[] {"texture_filtering", 0},
 		new object[] {"vsync", false}, new object[] {"hdr", false}, new object[] {"framegen", 0}, new object[] {"hud", 0},
 		new object[] {"streamline", ""}, new object[] {"safegpu", false}, new object[] {"upscaler", ""},
 		new object[] {"render_dlss", 1080}, new object[] {"fsr", false}, new object[] {"output", "auto"},

@@ -122,6 +122,14 @@ sealed class Commands {
 		if (S.Bool("lens_distortion")) arguments.Add("-LensDistortion");
 		var quality = S.Str("quality").ToLowerInvariant();
 		if (quality == "low" || quality == "lowest") arguments.AddRange(new[] { "-Quality", quality, "-TextureReduce", quality == "lowest" ? "2" : "1" });
+		var geometry = S.Int("geometry_detail");
+		var shadows = S.Int("shadow_distance");
+		var filtering = S.Int("texture_filtering");
+		arguments.AddRange(new[] {
+			"-GeometryDetail", Number(geometry >= 1 && geometry <= 5 ? geometry : 0),
+			"-ShadowDistance", Number(shadows == 25 || shadows == 40 || shadows == 60 ? shadows : 0),
+			"-TextureFiltering", Number(filtering == 8 || filtering == 16 ? filtering : 0)
+		});
 		var fsrOn = context.FsrAvailable && S.Bool("fsr");
 		if (fsrOn) arguments.Add("-Fsr");
 		var frameGen = S.Int("framegen");

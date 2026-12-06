@@ -4,10 +4,13 @@
 #include "common/logging/log.h"
 #include "graphics/guest_gpu/gpu_defs.h"
 #include "graphics/host_gpu/renderer/renderContext.h"
+#include "graphics/host_gpu/renderer/demonsSouls.h"
 
+#include <algorithm>
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
+#include <string_view>
 
 namespace Libs::Graphics {
 
@@ -38,7 +41,25 @@ vk::Sampler SamplerCache::GetSampler(const ShaderSamplerResource& r, bool materi
 	// (A material's sampler is one of its own only while the upscaler's bias is on: else it would be the same one.)
 	const auto biased = static_cast<uint32_t>(material) *
 	                    static_cast<uint32_t>(g_upscale_lod_bias.load(std::memory_order_relaxed) != 0.0f);
-	const SamplerKey key {r.fields[0], r.fields[1], r.fields[2], r.fields[3], biased};
+	static const uint32_t requested_filtering = [] {
+		const char* value = std::getenv("KYTY_TEXTURE_FILTERING");
+		if (value == nullptr) return 0u;
+		const std::string_view setting(value);
+		const uint32_t level = setting == "16" ? 16u : setting == "8" ? 8u : 0u;
+		return level != 0 && DemonsSouls::IsSupportedGame() ? level : 0u;
+	}();
+	const auto mip_filter = static_cast<Prospero::SamplerMipFilter>(r.MipFilter());
+	const auto mag_filter = r.XyMagFilter();
+	const auto min_filter = r.XyMinFilter();
+	const auto linear = [](uint8_t filter) {
+		const auto mode = static_cast<Prospero::SamplerFilter>(filter);
+		return mode == Prospero::SamplerFilter::kBilinear || mode == Prospero::SamplerFilter::kAnisoLinear;
+	};
+	// Use the material classification shared by the renderer's LOD bias and leave point and depth samplers alone.
+	const bool boost_filtering = requested_filtering != 0 && material && !r.ForceUnormCoords() && r.DepthCompareFunc() == 0 &&
+	                             mip_filter == Prospero::SamplerMipFilter::kLinear && r.MaxLod() > r.MinLod() &&
+	                             linear(mag_filter) && linear(min_filter);
+	const SamplerKey key {r.fields[0], r.fields[1], r.fields[2], r.fields[3], biased | (boost_filtering ? 2u : 0u)};
 	// Samplers live as long as the cache: a thread's recent lookups need neither the lock nor
 	// the map.
 	struct Recent {
@@ -56,9 +77,7 @@ vk::Sampler SamplerCache::GetSampler(const ShaderSamplerResource& r, bool materi
 		return iter->second;
 	}
 
-	float      aniso_ratio = 1.0f;
-	const auto mag_filter  = r.XyMagFilter();
-	const auto min_filter  = r.XyMinFilter();
+	float aniso_ratio = 1.0f;
 
 	auto is_aniso_filter = [](uint8_t filter) {
 		switch (static_cast<Prospero::SamplerFilter>(filter)) {
@@ -97,10 +116,9 @@ vk::Sampler SamplerCache::GetSampler(const ShaderSamplerResource& r, bool materi
 		}
 	}
 
-	const auto mip_filter = r.MipFilter();
 	float      min_lod    = 0.0f;
 	float      max_lod    = 0.0f;
-	if (static_cast<Prospero::SamplerMipFilter>(mip_filter) != Prospero::SamplerMipFilter::kNone) {
+	if (mip_filter != Prospero::SamplerMipFilter::kNone) {
 		min_lod = static_cast<float>(r.MinLod()) / 256.0f;
 		max_lod = static_cast<float>(r.MaxLod()) / 256.0f;
 	}
@@ -157,7 +175,7 @@ vk::Sampler SamplerCache::GetSampler(const ShaderSamplerResource& r, bool materi
 	sampler_info.magFilter = to_vk_filter(mag_filter);
 	sampler_info.minFilter = to_vk_filter(min_filter);
 	sampler_info.mipmapMode =
-	    (static_cast<Prospero::SamplerMipFilter>(mip_filter) == Prospero::SamplerMipFilter::kLinear
+	    (mip_filter == Prospero::SamplerMipFilter::kLinear
 	         ? vk::SamplerMipmapMode::eLinear
 	         : vk::SamplerMipmapMode::eNearest);
 	sampler_info.addressModeU = to_vk_address_mode(r.ClampX());
@@ -169,7 +187,7 @@ vk::Sampler SamplerCache::GetSampler(const ShaderSamplerResource& r, bool materi
 	// 3D's. Only the materials' samplers (`material`, UpscaleBiasApplies), anisotropic and mipmapped: the frame's other
 	// passes read their images and lighting at levels they pick themselves, which a sampler's bias moves too.
 	if (const float bias = g_upscale_lod_bias.load(std::memory_order_relaxed) * static_cast<float>(biased);
-	    bias != 0.0f && aniso && static_cast<Prospero::SamplerMipFilter>(mip_filter) != Prospero::SamplerMipFilter::kNone &&
+	    bias != 0.0f && aniso && mip_filter != Prospero::SamplerMipFilter::kNone &&
 	    !r.ForceUnormCoords()) {
 		sampler_info.mipLodBias += bias;
 		if (static bool noted = false; !noted) {
@@ -178,8 +196,8 @@ vk::Sampler SamplerCache::GetSampler(const ShaderSamplerResource& r, bool materi
 			std::fflush(stdout);
 		}
 	}
-	sampler_info.anisotropyEnable        = (aniso ? VK_TRUE : VK_FALSE);
-	sampler_info.maxAnisotropy           = aniso_ratio;
+	sampler_info.anisotropyEnable        = aniso || boost_filtering;
+	sampler_info.maxAnisotropy           = boost_filtering ? std::max(aniso_ratio, static_cast<float>(requested_filtering)) : aniso_ratio;
 	sampler_info.compareEnable           = (r.DepthCompareFunc() != 0 ? VK_TRUE : VK_FALSE);
 	sampler_info.compareOp               = static_cast<vk::CompareOp>(r.DepthCompareFunc());
 	sampler_info.minLod                  = min_lod;
@@ -215,6 +233,16 @@ vk::Sampler SamplerCache::GetSampler(const ShaderSamplerResource& r, bool materi
 	vk::Sampler vk_sampler = nullptr;
 	const auto  result     = m_graphics.device.createSampler(&sampler_info, nullptr, &vk_sampler);
 	EXIT_NOT_IMPLEMENTED(result != vk::Result::eSuccess || vk_sampler == nullptr);
+
+	if (boost_filtering) {
+		static bool reported = false;
+		if (!reported && aniso_ratio < static_cast<float>(requested_filtering)) {
+			std::printf("Samplers: material texture filtering set to %ux (previous %.0fx, Vulkan sampler created)\n",
+			            requested_filtering, aniso_ratio);
+			std::fflush(stdout);
+			reported = true;
+		}
+	}
 
 	m_samplers.emplace(key, vk_sampler);
 	slot = {this, key, vk_sampler};

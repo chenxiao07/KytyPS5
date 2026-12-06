@@ -96,6 +96,9 @@ param(
 	[int]$OutputHeight = 0,
 	[string]$Aspect = '',
 	[string]$Quality = '',
+	[ValidateRange(0, 5)][int]$GeometryDetail = 0,
+	[ValidateSet(0, 25, 40, 60)][int]$ShadowDistance = 0,
+	[ValidateSet(0, 8, 16)][int]$TextureFiltering = 0,
 	[switch]$NoBloom,
 	[switch]$NoVignette,
 	[switch]$NoFilmGrain,
@@ -360,6 +363,11 @@ if ($Quality -and $Quality -ne 'standard') {
 		$environment['KYTY_GAME_CONVARS'] = (@($environment['KYTY_GAME_CONVARS'], $qualityConvars[$Quality]) | Where-Object { $_ }) -join ';'
 	}
 }
+# Geometry Detail 0 follows the Visual Mode. The other levels set the title's tessellation on 1.07.
+# Shadow Distance 0 follows the scene. A distance in metres caps the sun's reach.
+if ($PSBoundParameters.ContainsKey('GeometryDetail')) { $environment['KYTY_GEOMETRY_DETAIL'] = "$GeometryDetail" }
+if ($PSBoundParameters.ContainsKey('ShadowDistance')) { $environment['KYTY_SHADOW_DISTANCE'] = "$ShadowDistance" }
+if ($PSBoundParameters.ContainsKey('TextureFiltering')) { $environment['KYTY_TEXTURE_FILTERING'] = "$TextureFiltering" }
 if ($NoBloom) { $environment['KYTY_NO_BLOOM'] = '1' }
 if ($NoVignette) { $environment['KYTY_NO_VIGNETTE'] = '1' }
 if ($NoFilmGrain) { $environment['KYTY_NO_FILM_GRAIN'] = '1' }

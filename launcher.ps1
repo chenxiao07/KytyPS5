@@ -48,6 +48,7 @@ $safeGpuTip = "Prevents the crashes and blue screens that come from the graphics
 
 $settings = [ordered]@{ game = ''; resolution = '2560x1440'; fullscreen = $false; aspect = $true; language = 1; redzone = $true; cheats = $false;
 	ecores = $false; fps120 = $false; render = 1440; ratio = '16:9'; quality = 'standard'; vsync = $false; hdr = $false; framegen = 0
+	geometry_detail = 0; shadow_distance = 0; texture_filtering = 0
 	no_bloom = $false; no_vignette = $false
 	chromatic_aberration = $false; lens_distortion = $false
 	no_film_grain = $false; no_motion_blur = $false; no_depth_of_field = $false
@@ -410,6 +411,12 @@ function Get-PlayCommand {
 	if ($settings.quality -in 'low', 'lowest') {
 		$arguments += @('-Quality', $settings.quality, '-TextureReduce', $(if ($settings.quality -eq 'lowest') { 2 } else { 1 }))
 	}
+	$geometryDetail = [int]$settings.geometry_detail
+	$shadowDistance = [int]$settings.shadow_distance
+	$textureFiltering = [int]$settings.texture_filtering
+	$arguments += @('-GeometryDetail', $(if ($geometryDetail -in 1..5) { $geometryDetail } else { 0 }),
+		'-ShadowDistance', $(if ($shadowDistance -in 25, 40, 60) { $shadowDistance } else { 0 }),
+		'-TextureFiltering', $(if ($textureFiltering -in 8, 16) { $textureFiltering } else { 0 }))
 	$fsrOn = $fsrAvailable -and $settings.fsr
 	if ($fsrOn) { $arguments += '-Fsr' }
 	if (!$fsrOn -and $frameGenAvailable -and [int]$settings.framegen -ge 2) { $arguments += @('-FrameGen', ([int]$settings.framegen - 1)) }
