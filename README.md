@@ -39,6 +39,8 @@
 > **Steam Deck：** 用发布页的 Steam Deck 版的包（`KytyPS5-steamdeck-<版本>.zip`），按 Deck 的设置，各世界约 26–30 帧，
 > 连结之地约 40 帧。怎样把模拟器和游戏传到 Deck、从 Steam 启动：[docs/STEAM-DECK.zh-CN.md](docs/STEAM-DECK.zh-CN.md)。
 
+See the [Demon's Souls graphics controls and Cinematic timing guide](docs/DEMONS-SOULS-GRAPHICS.md) for the Windows settings, fullscreen HDR, and a 60 FPS base with 2× frame generation.
+
 ## Fixes worth cherry-picking
 
 Most of this fork is performance work tied to its own caches, but these three fixes stand on their
