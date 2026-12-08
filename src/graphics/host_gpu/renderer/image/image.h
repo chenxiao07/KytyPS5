@@ -59,7 +59,7 @@ struct ImageBinding {
 	vk::AccessFlags2 attachment_access;
 	bool             is_bound      = false;
 	ImageUseFlag     is_target;
-	bool             needs_rebind  = false;
+	ImageUseFlag     needs_rebind;
 	bool             force_general = false;
 	bool             shader_write  = false;
 	vk::ImageAspectFlags pixel_sampled_aspects;
