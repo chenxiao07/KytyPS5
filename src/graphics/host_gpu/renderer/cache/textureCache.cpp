@@ -136,6 +136,13 @@ constexpr uint64_t PartialStageGap = uint64_t {64} << 10;
 constexpr uint64_t ChunkedUploadMax   = uint64_t {256} << 20;
 constexpr uint64_t ChunkedUploadPiece = uint64_t {64} << 20;
 
+bool PartialDirtyBacking(const Image& image) {
+	const auto& info = image.info;
+	return info.data.size >= PartialDirtyCandidateSize && !image.depth_id && image.backing.image != nullptr &&
+	       info.samples == 1 && !info.IsVolume() && !info.HasStencil() &&
+	       info.metadata.compression == VideoOutCompression::Uncompressed;
+}
+
 [[nodiscard]] bool DecodeDccClear(const TextureCache::ImageDesc& desc, vk::Format format,
                                   uint32_t fill, vk::ClearColorValue& clear) {
 	const auto code = static_cast<uint8_t>(fill);
@@ -975,7 +982,8 @@ void TextureCache::RegisterImage(ImageId id) {
 		m_start_log.emplace_back(epoch, image.info.data.address);
 		m_start_epoch.store(epoch, std::memory_order_release);
 	}
-	image.registered = true;
+	image.plain_level_backing.store(PartialDirtyBacking(image) && !image.info.HasMetadata(), std::memory_order_relaxed);
+	image.registered.store(true, std::memory_order_release);
 	++image.registrations;
 	(void)HoistWatch::NoteRegistration(image.info.data.address, image.info.data.size); // (the batch's hoist check: marks it touched)
 	image.lru_id     = m_lru_cache.Insert(id, m_gc_tick);
@@ -1387,15 +1395,11 @@ void TextureCache::FinishRefresh(Image& image) {
 }
 
 bool TextureCache::PartialDirtyCandidate(const Image& image) {
-	const auto& info = image.info;
 	// Surface metadata (DCC of a color target) does not change how guest data uploads: the
 	// whole-image path uploads the same subresources from the same guest bytes. A depth array
 	// in a texture tile mode (the game's streamed shadow maps) uploads as a texture too; one
 	// that uploads as a depth target takes the whole-image path at refresh (UploadImagePartial).
-	return kyty_local_partial_image_dirty_mode.load(std::memory_order_relaxed) != 0 &&
-	       info.data.size >= PartialDirtyCandidateSize && !image.depth_id &&
-	       image.backing.image != nullptr && info.samples == 1 && !info.IsVolume() &&
-	       !info.HasStencil() && info.metadata.compression == VideoOutCompression::Uncompressed;
+	return kyty_local_partial_image_dirty_mode.load(std::memory_order_relaxed) != 0 && PartialDirtyBacking(image);
 }
 
 // An image the GPU wrote stays GPU-owned outside the invalidated span: its other bytes are the GPU's, the span is
@@ -3364,6 +3368,7 @@ void TextureCache::PrepareDccClear(ImageId id, const ImageDesc& desc) {
 	bool       changed     = !(image.info.metadata == desc.info.metadata);
 	if (changed) ++image.validity;
 	if (changed && image.registered) NoteMetaSlot(image, false);
+	image.plain_level_backing.store(false, std::memory_order_relaxed);
 	image.info.metadata    = desc.info.metadata;
 	if (changed && image.registered) NoteMetaSlot(image, true);
 	if (changed) ImageSerials::Move(image.serial_slot);
@@ -3540,10 +3545,11 @@ bool TextureCache::LevelRefreshCandidate(const Image& image) {
 	// without layers (a level is one range of bytes), on whole pages.
 	const auto& info = image.info;
 	return kyty_local_texture_levels_mode.load(std::memory_order_relaxed) != 0 &&
-	       kyty_local_partial_image_dirty_mode.load(std::memory_order_relaxed) == 1 && PartialDirtyCandidate(image) &&
-	       image.registered && !image.IsGpuModified() && !image.IsBufferModified() && !image.IsStencilModified() &&
+	       kyty_local_partial_image_dirty_mode.load(std::memory_order_relaxed) == 1 && image.registered &&
+	       image.plain_level_backing.load(std::memory_order_relaxed) &&
+	       !image.IsGpuModified() && !image.IsBufferModified() && !image.IsStencilModified() &&
 	       !image.usage.storage && !image.usage.render_target && !image.usage.depth_target && !image.usage.video_out &&
-	       !image.binding.is_target && !info.IsDepth() && !info.HasMetadata() && info.resources.layers == 1 &&
+	       !image.binding.is_target && !info.IsDepth() && info.resources.layers == 1 &&
 	       info.resources.levels > 1 && info.resources.levels <= info.mip_layout.size() &&
 	       info.data.address % TRACKER_PAGE_SIZE == 0 && info.data.End() % TRACKER_PAGE_SIZE == 0;
 }
@@ -3602,9 +3608,14 @@ bool TextureCache::ViewLevelBytes(const Image& image, const ImageViewInfo& view,
 }
 
 bool TextureCache::DirtyForView(const Image& image, const ImageDesc& desc) {
+	if (desc.type != BindingType::Texture || !LevelRefreshCandidate(image)) return true;
 	uint64_t begin = 0, end = 0;
-	return desc.type != BindingType::Texture || !LevelRefreshCandidate(image) ||
-	       !ViewLevelBytes(image, desc.view_info, begin, end) || image.CpuDirtyRangeOverlaps(begin, end);
+	if (GuestGpu::IsGpuThread()) {
+		(void)ViewLevelBytes(image, desc.view_info, begin, end);
+	} else {
+		LevelBytesFor(image.info, desc.view_info, begin, end);
+	}
+	return end == 0 || image.CpuDirtyRangeOverlaps(begin, end);
 }
 
 // A sampled view reads its levels only. The game streams a texture in from its smallest levels and its T# starts at the
@@ -3737,6 +3748,7 @@ void TextureCache::AssociateStencil(ImageId depth_id, GuestRange stencil) {
 	auto& record = m_slot_images[association];
 	TouchImage(record);
 	if (record.depth_id != depth_id) ++record.validity;
+	record.plain_level_backing.store(false, std::memory_order_relaxed);
 	record.depth_id = depth_id;
 	if (std::find(m_stencil_associations.begin(), m_stencil_associations.end(), association) ==
 	    m_stencil_associations.end()) {
@@ -4916,6 +4928,7 @@ vk::ImageView TextureCache::FindDepthTarget(ImageId id, const ImageDesc& desc) {
 		bool changed        = !(image.info.metadata == desc.info.metadata);
 		if (changed) ++image.validity;
 		if (changed && image.registered) NoteMetaSlot(image, false);
+		image.plain_level_backing.store(false, std::memory_order_relaxed);
 		image.info.metadata = desc.info.metadata;
 		if (changed && image.registered) NoteMetaSlot(image, true);
 		if (changed) ImageSerials::Move(image.serial_slot);

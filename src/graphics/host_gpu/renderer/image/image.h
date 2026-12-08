@@ -33,19 +33,32 @@ struct CachedImageView {
 	vk::ImageView view = nullptr;
 };
 
+// Workers test these flags while the renderer resets a binding or copies an image's usage to a replacement.
+class ImageUseFlag {
+public:
+	ImageUseFlag() = default;
+	ImageUseFlag(const ImageUseFlag& other) noexcept: m_value(static_cast<bool>(other)) {}
+	ImageUseFlag& operator=(const ImageUseFlag& other) noexcept { return *this = static_cast<bool>(other); }
+	ImageUseFlag& operator=(bool value) noexcept {
+		m_value.store(value, std::memory_order_relaxed);
+		return *this;
+	}
+	void operator|=(bool value) noexcept { if (value) *this = true; }
+	operator bool() const noexcept { return m_value.load(std::memory_order_relaxed); }
+
+private:
+	std::atomic_bool m_value {false};
+};
+
 struct ImageUsage {
-	bool texture       = false;
-	bool storage       = false;
-	bool render_target = false;
-	bool depth_target  = false;
-	bool video_out     = false;
+	ImageUseFlag texture, storage, render_target, depth_target, video_out;
 };
 
 struct ImageBinding {
 	vk::ImageLayout  attachment_layout = vk::ImageLayout::eUndefined;
 	vk::AccessFlags2 attachment_access;
 	bool             is_bound      = false;
-	bool             is_target     = false;
+	ImageUseFlag     is_target;
 	bool             needs_rebind  = false;
 	bool             force_general = false;
 	bool             shader_write  = false;
@@ -438,7 +451,9 @@ public:
 	std::vector<CachedImageView> views;
 	ImageUsage       usage;
 	ImageBinding     binding;
-	bool             registered     = false;
+	std::atomic<bool> registered   {false};
+	// Published at registration, withdrawn when surface metadata or a stencil association is attached.
+	std::atomic_bool plain_level_backing {false};
 	bool             guest_alias    = false; // TextureCache::GuestTexture: another view of its memory is an image too
 	// (Mode 4) Its upload is running with the texture cache's shared readers let in (TextureCache::UploadWindow); they take
 	// it as not current. Written by the GPU thread with no reader inside. (In the padding before query_epoch: no field
