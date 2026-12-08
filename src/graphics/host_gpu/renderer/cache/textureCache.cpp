@@ -37,6 +37,7 @@
 #include <chrono>
 #include <cinttypes>
 #include <condition_variable>
+#include <cstddef>
 #include <cstdlib>
 #include <cstring>
 #include <functional>
@@ -134,6 +135,13 @@ constexpr uint64_t PartialStageGap = uint64_t {64} << 10;
 // a buffer of its own size) whose bytes no cached buffer holds whole, uploaded this much of guest memory at a time.
 constexpr uint64_t ChunkedUploadMax   = uint64_t {256} << 20;
 constexpr uint64_t ChunkedUploadPiece = uint64_t {64} << 20;
+
+bool PartialDirtyBacking(const Image& image) {
+	const auto& info = image.info;
+	return info.data.size >= PartialDirtyCandidateSize && !image.depth_id && image.backing.image != nullptr &&
+	       info.samples == 1 && !info.IsVolume() && !info.HasStencil() &&
+	       info.metadata.compression == VideoOutCompression::Uncompressed;
+}
 
 [[nodiscard]] bool DecodeDccClear(const TextureCache::ImageDesc& desc, vk::Format format,
                                   uint32_t fill, vk::ClearColorValue& clear) {
@@ -446,7 +454,7 @@ TextureCache::TextureCache(GraphicContext& graphics, CommandScheduler& scheduler
 				    !cache->m_offload_unsubmitted)
 					return;
 				cache->m_offload_unsubmitted = false;
-				cache->m_scheduler.Flush();
+				cache->m_scheduler.Flush(CommandScheduler::FlushReason::Readback);
 			});
 		}
 		Common::HostException::SetProbeHandler(TextureOffload::OnFault);
@@ -974,7 +982,8 @@ void TextureCache::RegisterImage(ImageId id) {
 		m_start_log.emplace_back(epoch, image.info.data.address);
 		m_start_epoch.store(epoch, std::memory_order_release);
 	}
-	image.registered = true;
+	image.plain_level_backing.store(PartialDirtyBacking(image) && !image.info.HasMetadata(), std::memory_order_relaxed);
+	image.registered.store(true, std::memory_order_release);
 	++image.registrations;
 	(void)HoistWatch::NoteRegistration(image.info.data.address, image.info.data.size); // (the batch's hoist check: marks it touched)
 	image.lru_id     = m_lru_cache.Insert(id, m_gc_tick);
@@ -1166,7 +1175,9 @@ void TextureCache::TouchImage(Image& image) {
 		    image.info.data.address == 0 && image.info.data.size == 0)
 			return;
 		auto& touched = spec->touched_images;
-		if (touched.empty() || touched.back().first != &image) touched.emplace_back(&image, image.serial);
+		if ((touched.empty() || touched.back().first != &image) && spec->TouchImageOnce(&image, image.serial)) {
+			touched.emplace_back(&image, image.serial);
+		}
 		return;
 	}
 	if (image.registered) {
@@ -1384,15 +1395,11 @@ void TextureCache::FinishRefresh(Image& image) {
 }
 
 bool TextureCache::PartialDirtyCandidate(const Image& image) {
-	const auto& info = image.info;
 	// Surface metadata (DCC of a color target) does not change how guest data uploads: the
 	// whole-image path uploads the same subresources from the same guest bytes. A depth array
 	// in a texture tile mode (the game's streamed shadow maps) uploads as a texture too; one
 	// that uploads as a depth target takes the whole-image path at refresh (UploadImagePartial).
-	return kyty_local_partial_image_dirty_mode.load(std::memory_order_relaxed) != 0 &&
-	       info.data.size >= PartialDirtyCandidateSize && !image.depth_id &&
-	       image.backing.image != nullptr && info.samples == 1 && !info.IsVolume() &&
-	       !info.HasStencil() && info.metadata.compression == VideoOutCompression::Uncompressed;
+	return kyty_local_partial_image_dirty_mode.load(std::memory_order_relaxed) != 0 && PartialDirtyBacking(image);
 }
 
 // An image the GPU wrote stays GPU-owned outside the invalidated span: its other bytes are the GPU's, the span is
@@ -2566,7 +2573,7 @@ void TextureCache::InitializeImage(ImageId id, bool window) {
 		if (CommandScheduler::ThreadRecorder() != nullptr) throw CommandScheduler::RecorderRefusal {"texture offload restore"};
 		if (m_offload_unsubmitted) {
 			m_offload_unsubmitted = false;
-			m_scheduler.Flush();
+			m_scheduler.Flush(CommandScheduler::FlushReason::Readback);
 		}
 		TextureOffload::WaitRestores(image.info.data.address, image.info.data.size);
 	}
@@ -3361,7 +3368,8 @@ void TextureCache::PrepareDccClear(ImageId id, const ImageDesc& desc) {
 	bool       changed     = !(image.info.metadata == desc.info.metadata);
 	if (changed) ++image.validity;
 	if (changed && image.registered) NoteMetaSlot(image, false);
-	image.info.metadata    = desc.info.metadata;
+	image.plain_level_backing.store(false, std::memory_order_relaxed);
+	if (changed) image.SetMetadata(desc.info.metadata);
 	if (changed && image.registered) NoteMetaSlot(image, true);
 	if (changed) ImageSerials::Move(image.serial_slot);
 	auto [entry, inserted] = m_surface_metas.try_emplace(
@@ -3537,10 +3545,11 @@ bool TextureCache::LevelRefreshCandidate(const Image& image) {
 	// without layers (a level is one range of bytes), on whole pages.
 	const auto& info = image.info;
 	return kyty_local_texture_levels_mode.load(std::memory_order_relaxed) != 0 &&
-	       kyty_local_partial_image_dirty_mode.load(std::memory_order_relaxed) == 1 && PartialDirtyCandidate(image) &&
-	       image.registered && !image.IsGpuModified() && !image.IsBufferModified() && !image.IsStencilModified() &&
+	       kyty_local_partial_image_dirty_mode.load(std::memory_order_relaxed) == 1 && image.registered &&
+	       image.plain_level_backing.load(std::memory_order_relaxed) &&
+	       !image.IsGpuModified() && !image.IsBufferModified() && !image.IsStencilModified() &&
 	       !image.usage.storage && !image.usage.render_target && !image.usage.depth_target && !image.usage.video_out &&
-	       !image.binding.is_target && !info.IsDepth() && !info.HasMetadata() && info.resources.layers == 1 &&
+	       !image.binding.is_target && !info.IsDepth() && info.resources.layers == 1 &&
 	       info.resources.levels > 1 && info.resources.levels <= info.mip_layout.size() &&
 	       info.data.address % TRACKER_PAGE_SIZE == 0 && info.data.End() % TRACKER_PAGE_SIZE == 0;
 }
@@ -3599,9 +3608,14 @@ bool TextureCache::ViewLevelBytes(const Image& image, const ImageViewInfo& view,
 }
 
 bool TextureCache::DirtyForView(const Image& image, const ImageDesc& desc) {
+	if (desc.type != BindingType::Texture || !LevelRefreshCandidate(image)) return true;
 	uint64_t begin = 0, end = 0;
-	return !image.IsPartiallyCpuDirty() || desc.type != BindingType::Texture || !LevelRefreshCandidate(image) ||
-	       !ViewLevelBytes(image, desc.view_info, begin, end) || IntersectsRanges(image.CpuDirtyRanges(), begin, end);
+	if (GuestGpu::IsGpuThread()) {
+		(void)ViewLevelBytes(image, desc.view_info, begin, end);
+	} else {
+		LevelBytesFor(image.info, desc.view_info, begin, end);
+	}
+	return end == 0 || image.CpuDirtyRangeOverlaps(begin, end);
 }
 
 // A sampled view reads its levels only. The game streams a texture in from its smallest levels and its T# starts at the
@@ -3734,6 +3748,7 @@ void TextureCache::AssociateStencil(ImageId depth_id, GuestRange stencil) {
 	auto& record = m_slot_images[association];
 	TouchImage(record);
 	if (record.depth_id != depth_id) ++record.validity;
+	record.plain_level_backing.store(false, std::memory_order_relaxed);
 	record.depth_id = depth_id;
 	if (std::find(m_stencil_associations.begin(), m_stencil_associations.end(), association) ==
 	    m_stencil_associations.end()) {
@@ -3845,7 +3860,7 @@ void TextureCache::HoldLayers(ImageInfo& info, uint32_t& first) {
 		CopyImageMip(id, part, 0, static_cast<uint32_t>((image->info.data.address - grown.data.address) / slice));
 		// (One whose pages a write may have touched since gives its layers from guest memory instead.)
 		if (const auto& copied = m_slot_images[part]; !copied.IsCpuDirty()) {
-			Image::SubtractRange(uploads, copied.info.data.address, copied.info.data.End());
+			uploads = Image::SubtractRange(uploads, copied.info.data.address, copied.info.data.End());
 		}
 	}
 	// The layers no image held: uploaded alone. (Otherwise it stays dirty as made, and its first use uploads all of it.)
@@ -4913,7 +4928,8 @@ vk::ImageView TextureCache::FindDepthTarget(ImageId id, const ImageDesc& desc) {
 		bool changed        = !(image.info.metadata == desc.info.metadata);
 		if (changed) ++image.validity;
 		if (changed && image.registered) NoteMetaSlot(image, false);
-		image.info.metadata = desc.info.metadata;
+		image.plain_level_backing.store(false, std::memory_order_relaxed);
+		if (changed) image.SetMetadata(desc.info.metadata);
 		if (changed && image.registered) NoteMetaSlot(image, true);
 		if (changed) ImageSerials::Move(image.serial_slot);
 		auto [metadata, inserted] =
@@ -5402,7 +5418,7 @@ void TextureCache::OffloadScan(uint64_t tick) {
 	// (The collector's retirements just recorded theirs: on their way now, for whoever waits for them.)
 	if (m_offload_unsubmitted) {
 		m_offload_unsubmitted = false;
-		m_scheduler.Flush();
+		m_scheduler.Flush(CommandScheduler::FlushReason::Readback);
 	}
 	if (tick % 120 != 0) return;
 #if KYTY_FILE_OFFLOAD_SUPPORTED
@@ -6125,8 +6141,24 @@ bool TextureCache::IsRegionImageBacked(uint64_t address, uint64_t size) {
 	if (!GuestRange {address, size}.Valid()) return false;
 	if (SpecVirtualOverlap(address, size)) return true; // (a no-image target the calling speculation's commit makes)
 	if (!m_lock.ReadShared([&] { return MayHaveImagesRead(address, size); })) return false;
+	ImagePageTable::PageRange pages {};
+	if (!ImagePageTable::TryGetPageRange(address, size, pages)) {
+		return false;
+	}
 	const ReadLock lock {m_lock}; // (mode 4: shared on a speculation's thread)
-	return !FindImagesInRegion(address, size, false).empty();
+	for (size_t page = pages.first; page < pages.last_exclusive; ++page) {
+		const auto* owners = m_image_page_table.Find(page);
+		if (owners == nullptr) {
+			continue;
+		}
+		for (const auto id: *owners) {
+			const auto* image = m_slot_images.try_get(id);
+			if (image != nullptr && image->Overlaps(address, size, false)) {
+				return true;
+			}
+		}
+	}
+	return false;
 }
 
 namespace {

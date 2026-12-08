@@ -3312,7 +3312,7 @@ bool RenderExecutor::NativeXprEmitTargets(const NativeXprDrawState& draw_state, 
 		}
 		auto* image = textures.m_slot_images.try_get(target.id);
 		if (const char* gone = NativeXprTargetGone(image, target)) return Spec::Refuse(gone), false;
-		if (open_writes && (spec->OpenSegmentWritesImage(image->info) || spec->OpenSegmentWritesImage(target.requested))) {
+		if (open_writes && (spec->OpenSegmentWritesImage(image->info, image->MetadataForWorker()) || spec->OpenSegmentWritesImage(target.requested))) {
 			LiveCounters::Add(LiveCounters::SpecTargetOpenWritesN);
 			return Spec::Refuse("target written in its segment"), false;
 		}
@@ -3407,11 +3407,12 @@ bool RenderExecutor::NativeXprEmitTargets(const NativeXprDrawState& draw_state, 
 		};
 		bool left2 = false; // (spec_depth_layers2: the commit owns this target's acquisition and clear)
 		// spec_commit_targets: a target the commit can acquire (one whole-image state, defined; its metadata the draw's; no
-		// depth link) is left to it, recorded once a segment.
+		// depth link) is left to it, recorded once a segment. A speculative table draw holds the graphics catalog read
+		// here; the restore-general splice takes that catalog's write before changing the published backing state.
 		const auto acquirable = [&] {
 			return spec != nullptr && Spec::CommitTargetsOn() && !image->depth_id &&
 			       image->backing.subresource_states.empty() && image->backing.state.layout != vk::ImageLayout::eUndefined &&
-			       image->info.metadata == target.requested.metadata;
+			       image->MetadataForWorker() == target.requested.metadata;
 		};
 		const auto leave = [&](bool clear) {
 			auto& pending = spec->pending_targets;
