@@ -11,6 +11,8 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <bit>
+#include <charconv>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -21,6 +23,7 @@
 #include <memory>
 #include <mutex>
 #include <new>
+#include <system_error>
 #include <thread>
 #include <type_traits>
 #include <utility>
@@ -53,8 +56,24 @@ extern volatile std::atomic_uint32_t kyty_local_speculate_mode; // KYTY_SPECULAT
 namespace LocalVulkanRecording {
 namespace {
 constexpr size_t ChunkBytes = 64 * 1024;
-// Deep enough that a burst of recorded calls never blocks the producer in WaitForRoom.
-constexpr size_t ChunkCount = 64;
+constexpr size_t DefaultChunkCount = 64;
+constexpr size_t MaxChunkCount = 1024;
+
+size_t RecordingChunkCount() {
+    // KYTY_RECORD_CHUNKS (1..1024, default 64) rounds down to a power of two for wrap-safe indexing.
+    // Starting the recorder allocates depth x 64 KiB of chunk payload up front, plus bookkeeping.
+    static const size_t count = [] {
+        if (const char* setting = std::getenv("KYTY_RECORD_CHUNKS")) {
+            size_t parsed = 0;
+            const auto end = setting + std::strlen(setting);
+            const auto [ptr, error] = std::from_chars(setting, end, parsed);
+            if (error == std::errc {} && ptr == end && parsed >= 1 && parsed <= MaxChunkCount)
+                return std::bit_floor(parsed);
+        }
+        return DefaultChunkCount;
+    }();
+    return count;
+}
 constexpr uint32_t End = std::numeric_limits<uint32_t>::max();
 vk::detail::DispatchLoaderDynamic original;
 
@@ -299,8 +318,12 @@ thread_local Stream* executing = nullptr;
 class Stream {
 public:
     struct PassiveTag {};
-    Stream() : own(std::make_unique<std::array<Chunk, ChunkCount>>()) {
-        for (size_t i = 0; i < ChunkCount; ++i) slots[i] = &(*own)[i];
+    Stream() : chunk_count(RecordingChunkCount()), own(std::make_unique<Chunk[]>(chunk_count)) {
+        if (chunk_count > DefaultChunkCount) {
+            extended_slots = std::make_unique<Chunk*[]>(chunk_count);
+            slots = extended_slots.get();
+        }
+        for (size_t i = 0; i < chunk_count; ++i) slots[i] = &own[i];
         worker = std::thread([this] { Run(); });
     }
     // A passive producer: no replay thread; its segments leave as chunk lists (EndSegment).
@@ -343,7 +366,7 @@ public:
         }
         for (int attempt = 0; attempt < 2; ++attempt) {
             WaitForRoom();
-            auto& chunk = *slots[sequence % ChunkCount];
+            auto& chunk = *slots[SlotIndex(sequence)];
             Writer writer(chunk);
             FoldSubmitInfo* submit = nullptr;
             if constexpr (Submit) submit = capture(writer);
@@ -373,7 +396,7 @@ public:
     [[nodiscard]] bool Pending() const {
         if (passive) return false;
         // (completed first: until the replay thread is done with every slot, one may still be its.)
-        return completed.load(std::memory_order_acquire) != sequence || slots[sequence % ChunkCount]->count != 0;
+        return completed.load(std::memory_order_acquire) != sequence || slots[SlotIndex(sequence)]->count != 0;
     }
     // A passive producer's segment.
     void BeginSegment() {
@@ -397,7 +420,7 @@ public:
         for (auto* chunk : list.chunks) {
             WaitForRoom();
             chunk->target = target;
-            slots[sequence % ChunkCount] = chunk;
+            slots[SlotIndex(sequence)] = chunk;
             published.store(++sequence, std::memory_order_seq_cst);
             if (sleeping.load(std::memory_order_seq_cst)) published.notify_one();
         }
@@ -430,8 +453,15 @@ private:
     // Producer and consumer only touch a slot while they own it. Release /
     // acquire counters also publish resets before the producer reuses a slot.
     // A slot holds the stream's own chunk of that index, or a spliced (foreign) chunk until replayed.
-    std::unique_ptr<std::array<Chunk, ChunkCount>> own;
-    std::array<Chunk*, ChunkCount> slots {};
+    const size_t chunk_count = 0;
+    std::unique_ptr<Chunk[]> own;
+    std::array<Chunk*, DefaultChunkCount> default_slots {};
+    std::unique_ptr<Chunk*[]> extended_slots;
+    Chunk** slots = default_slots.data();
+
+    [[nodiscard]] size_t SlotIndex(uint64_t position) const {
+        return position & (chunk_count - 1);
+    }
     uint64_t sequence = 0;
     uint64_t submit_fold_boundary = 0; // producer only
     alignas(64) std::atomic<uint64_t> published {0};
@@ -481,15 +511,15 @@ private:
 
     void WaitForRoom() {
         auto done = completed.load(std::memory_order_acquire);
-        if (sequence - done < ChunkCount) return;
+        if (sequence - done < chunk_count) return;
         const RecordWait waiting;
-        for (; sequence - done >= ChunkCount; done = completed.load(std::memory_order_acquire))
+        for (; sequence - done >= chunk_count; done = completed.load(std::memory_order_acquire))
             completed.wait(done, std::memory_order_acquire);
     }
     template<bool Submit = false>
     void Publish(FoldSubmitInfo* submit = nullptr) {
         WaitForRoom();
-        auto& chunk = *slots[sequence % ChunkCount];
+        auto& chunk = *slots[SlotIndex(sequence)];
         if (chunk.count == 0) return;
         if constexpr (Submit) {
             const std::lock_guard lock(g_graphics_publication_mutex);
@@ -527,10 +557,10 @@ private:
 #endif
     }
     void CompleteChunk(uint64_t& current) {
-        const size_t index = current % ChunkCount;
+        const size_t index = SlotIndex(current);
         auto& chunk = *slots[index];
         if (chunk.pool) {
-            slots[index] = &(*own)[index];
+            slots[index] = &own[index];
             chunk.pool->Put(&chunk);
         } else {
             chunk.used = 0;
@@ -555,8 +585,8 @@ private:
         request_chunks[0] = current;
         size_t count = 1;
         size_t commands = first.commands;
-        for (uint64_t scan = current + 1; scan < ready; ++scan) {
-            const auto& chunk = *slots[scan % ChunkCount];
+        for (uint64_t scan = current + 1; scan != ready; ++scan) {
+            const auto& chunk = *slots[SlotIndex(scan)];
             for (auto pos = chunk.first; pos != End;) {
                 const auto* header = reinterpret_cast<const Header*>(chunk.data.data() + pos);
                 if (header->kind == PacketKind::Barrier) goto planned;
@@ -582,8 +612,8 @@ private:
 
         request_chunks[count] = request_chunks[count - 1] + 1;
         size_t request = 0;
-        for (uint64_t replay = current; replay < request_chunks[count]; ++replay) {
-            auto& chunk = *slots[replay % ChunkCount];
+        for (uint64_t replay = current; replay != request_chunks[count]; ++replay) {
+            auto& chunk = *slots[SlotIndex(replay)];
             if (chunk.pool) t_splice_target = chunk.target;
             // ReplayChunk already executed the packets before the first submit.
             for (auto pos = replay == current ? chunk.last : chunk.first; pos != End;) {
@@ -609,7 +639,7 @@ private:
                                auto& done = *static_cast<Completion*>(context);
                                // The recording-only chunks before the next submit have already replayed.
                                const auto end = done.request_chunks[next_request];
-                               while (done.current < end) done.stream.CompleteChunk(done.current);
+                               while (done.current != end) done.stream.CompleteChunk(done.current);
                            }});
         return true;
     }
@@ -660,7 +690,7 @@ private:
             if (stopping.load(std::memory_order_acquire)) return;
             // Tagged submits sample or activate the epoch before publishing. After acquiring
             // publication above, the gate sees that activation or a later state.
-            auto* chunk = slots[current % ChunkCount];
+            auto* chunk = slots[SlotIndex(current)];
             if (SubmitFoldEnabled()) {
                 // Fold-specific submits always close their chunk.
                 const auto* last = reinterpret_cast<const Header*>(chunk->data.data() + chunk->last);
