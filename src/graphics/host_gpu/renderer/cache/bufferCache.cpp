@@ -2813,10 +2813,13 @@ BufferId BufferCache::FindBufferSpec(uint64_t vaddr, uint64_t size) {
 // Mode 4: both enabled settings select the original policy, including pending bindings.
 static auto& g_buffer_ahead = LiveSwitch::Find("spec_buffer_ahead", 0);
 
-static int64_t BufferAhead() {
-	if (kyty_local_speculate_mode.load(std::memory_order_relaxed) != 4) return 0;
+static bool BufferAheadEnabled() {
 	const auto value = g_buffer_ahead.load(std::memory_order_relaxed);
-	return value == 1 || value == 2 ? 2 : 0;
+	return value == 1 || value == 2;
+}
+
+static int64_t BufferAhead() {
+	return kyty_local_speculate_mode.load(std::memory_order_relaxed) == 4 && BufferAheadEnabled() ? 2 : 0;
 }
 
 void BufferCache::PostAhead(uint64_t vaddr, uint64_t size) {
@@ -2838,6 +2841,9 @@ void BufferCache::ServeAhead() {
 		if (m_ahead.empty()) return;
 		ranges.swap(m_ahead);
 	}
+	// In mode 4 the live setting also applies to offers waiting for this commit.
+	// Other modes retain the ordinary drain of a batch posted before the mode changed.
+	if (kyty_local_speculate_mode.load(std::memory_order_relaxed) == 4 && !BufferAheadEnabled()) return;
 	for (auto [vaddr, size]: ranges) {
 		const auto end = (vaddr + size + CACHING_PAGESIZE - 1) & ~(CACHING_PAGESIZE - 1);
 		vaddr &= ~(CACHING_PAGESIZE - 1);
