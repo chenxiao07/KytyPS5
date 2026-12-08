@@ -2810,10 +2810,13 @@ BufferId BufferCache::FindBufferSpec(uint64_t vaddr, uint64_t size) {
 	return Spec::Refuse("buffer registration"), NULL_BUFFER_ID;
 }
 
-// (spec_buffer_ahead: 2 under KYTY_SPECULATE=4, 0 otherwise.)
+// Mode 4: both enabled settings select the original policy, including pending bindings.
+static auto& g_buffer_ahead = LiveSwitch::Find("spec_buffer_ahead", 0);
+
 static int64_t BufferAhead() {
-	if (!Spec::On()) return 0;
-	return kyty_local_speculate_mode.load(std::memory_order_relaxed) == 4 ? 2 : 0;
+	if (kyty_local_speculate_mode.load(std::memory_order_relaxed) != 4) return 0;
+	const auto value = g_buffer_ahead.load(std::memory_order_relaxed);
+	return value == 1 || value == 2 ? 2 : 0;
 }
 
 void BufferCache::PostAhead(uint64_t vaddr, uint64_t size) {
