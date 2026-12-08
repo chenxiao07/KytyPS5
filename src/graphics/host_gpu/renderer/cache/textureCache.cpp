@@ -3603,8 +3603,8 @@ bool TextureCache::ViewLevelBytes(const Image& image, const ImageViewInfo& view,
 
 bool TextureCache::DirtyForView(const Image& image, const ImageDesc& desc) {
 	uint64_t begin = 0, end = 0;
-	return !image.IsPartiallyCpuDirty() || desc.type != BindingType::Texture || !LevelRefreshCandidate(image) ||
-	       !ViewLevelBytes(image, desc.view_info, begin, end) || IntersectsRanges(image.CpuDirtyRanges(), begin, end);
+	return desc.type != BindingType::Texture || !LevelRefreshCandidate(image) ||
+	       !ViewLevelBytes(image, desc.view_info, begin, end) || image.CpuDirtyRangeOverlaps(begin, end);
 }
 
 // A sampled view reads its levels only. The game streams a texture in from its smallest levels and its T# starts at the
@@ -3848,7 +3848,7 @@ void TextureCache::HoldLayers(ImageInfo& info, uint32_t& first) {
 		CopyImageMip(id, part, 0, static_cast<uint32_t>((image->info.data.address - grown.data.address) / slice));
 		// (One whose pages a write may have touched since gives its layers from guest memory instead.)
 		if (const auto& copied = m_slot_images[part]; !copied.IsCpuDirty()) {
-			Image::SubtractRange(uploads, copied.info.data.address, copied.info.data.End());
+			uploads = Image::SubtractRange(uploads, copied.info.data.address, copied.info.data.End());
 		}
 	}
 	// The layers no image held: uploaded alone. (Otherwise it stays dirty as made, and its first use uploads all of it.)

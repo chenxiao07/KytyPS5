@@ -280,8 +280,10 @@ public:
 	// over the stencil plane. A sampled view of a texture whose levels below it stay dirty (RefreshTextureLevels) needs
 	// its own levels' bytes only. Caller holds no lock (the render thread's images).
 	[[nodiscard]] static bool RefreshPending(const Image& image, const ImageDesc& desc) {
-		if (image.IsBufferModified() || image.IsStencilModified() || image.IsMaybeCpuDirty()) return true;
-		return image.IsDefinitelyCpuDirty() && DirtyForView(image, desc);
+		if (image.IsBufferModified() || image.IsStencilModified()) return true;
+		const auto dirt = image.CpuRefreshDirt();
+		if (dirt != Image::RefreshDirt::Partial) return dirt == Image::RefreshDirt::Whole;
+		return DirtyForView(image, desc);
 	}
 	[[nodiscard]] vk::ImageView FindRenderTarget(ImageId id, const ImageDesc& desc);
 	[[nodiscard]] vk::ImageView FindDepthTarget(ImageId id, const ImageDesc& desc);

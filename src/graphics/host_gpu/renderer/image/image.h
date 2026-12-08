@@ -11,6 +11,7 @@
 #include <compare>
 #include <immintrin.h>
 #include <limits>
+#include <mutex>
 #include <optional>
 #include <span>
 #include <utility>
@@ -166,14 +167,13 @@ public:
 
 	void InvalidateCpuWrite(uint64_t vaddr, uint64_t size) {
 		if (ImageRangeOverlaps(info.data.address, info.data.size, vaddr, size)) {
-			m_cpu_dirty        = true;
-			m_maybe_cpu_dirty  = false;
 			m_maybe_hash_valid = false;
-			DropPartialDirty();
+			SetCpuDirtyWithoutRanges(CpuDirty);
+			++validity; // The partial-range proof was dropped.
 			NoteCpuDirty();
 			++validity;
 		} else if (ImagePageRangesOverlap(info.data.address, info.data.size, vaddr, size)) {
-			m_maybe_cpu_dirty = true;
+			m_dirty_state.store(CpuDirtyState() | MaybeCpuDirty, std::memory_order_release);
 			NoteCpuDirty();
 			++validity;
 		}
@@ -183,55 +183,65 @@ public:
 	// recorded guest ranges, it keeps watching its other pages, so a refresh uploads just the
 	// subresources over those ranges. A clean image or one already dirty this way can take one.
 	[[nodiscard]] bool CanTakePartialDirty() const noexcept {
-		return !m_maybe_cpu_dirty && (!m_cpu_dirty || m_partial_dirty);
+		const auto state = CpuDirtyState();
+		return state == 0 || state == (CpuDirty | PartialCpuDirty);
 	}
 	void InvalidateCpuWritePartial(uint64_t begin, uint64_t end) {
 		if (!CanTakePartialDirty() || begin >= end) {
 			EXIT("image cannot take a partial CPU write\n");
 		}
-		if (!m_cpu_dirty) {
-			m_cpu_dirty        = true;
-			m_partial_dirty    = true;
+		{
+			const std::lock_guard lock(m_dirty_ranges_mutex);
 			m_maybe_hash_valid = false;
-			m_dirty_ranges.clear();
+			AddRange(m_dirty_ranges, begin, end);
+			m_dirty_state.store(CpuDirty | PartialCpuDirty, std::memory_order_release);
 		}
-		AddRange(m_dirty_ranges, begin, end);
 		NoteCpuDirty();
 		++validity;
 	}
-	[[nodiscard]] bool IsPartiallyCpuDirty() const noexcept { return m_cpu_dirty && m_partial_dirty; }
+	[[nodiscard]] bool IsPartiallyCpuDirty() const noexcept { return (CpuDirtyState() & PartialCpuDirty) != 0; }
+	// Only callers already excluding texture-cache writers may borrow the vector. Table proofs use
+	// CpuDirtyRangeOverlaps, which keeps no iterator or reference after its short per-image read.
 	[[nodiscard]] const std::vector<std::pair<uint64_t, uint64_t>>& CpuDirtyRanges() const noexcept {
 		return m_dirty_ranges;
 	}
+	[[nodiscard]] bool CpuDirtyRangeOverlaps(uint64_t begin, uint64_t end) const;
 	// A whole-image CPU-dirty state as the one dirty range it amounts to (a refresh of part of it completes that part:
 	// TextureCache::RefreshTextureLevels).
 	void NarrowCpuDirty() {
-		if (!m_cpu_dirty || m_partial_dirty || m_maybe_cpu_dirty) {
+		if (CpuDirtyState() != CpuDirty) {
 			EXIT("image cannot narrow its dirty state\n");
 		}
-		m_partial_dirty = true;
-		m_dirty_ranges.assign(1, {info.data.address, info.data.End()});
+		{
+			const std::lock_guard lock(m_dirty_ranges_mutex);
+			m_dirty_ranges.assign(1, {info.data.address, info.data.End()});
+			m_dirty_state.store(CpuDirty | PartialCpuDirty, std::memory_order_release);
+		}
 		++validity;
 	}
 	// The whole image must be uploaded again (the image stopped watching all of its pages).
 	void DropPartialDirty() noexcept {
-		m_partial_dirty = false;
-		m_dirty_ranges.clear();
+		SetCpuDirtyWithoutRanges(CpuDirtyState() & ~PartialCpuDirty);
 		++validity;
 	}
 	// A refresh of [begin, end) only (the layers one binding covers): the other ranges stay dirty.
 	void RefreshRangeComplete(uint64_t begin, uint64_t end) {
-		if (!IsPartiallyCpuDirty() || m_maybe_cpu_dirty || begin >= end) {
+		if (CpuDirtyState() != (CpuDirty | PartialCpuDirty) || begin >= end) {
 			EXIT("image cannot complete a partial refresh\n");
 		}
-		SubtractRange(m_dirty_ranges, begin, end);
+		// The cache serializes writers. Build the replacement while proof readers can still read the old ranges.
+		auto kept = SubtractRange(m_dirty_ranges, begin, end);
+		const std::lock_guard lock(m_dirty_ranges_mutex);
+		m_dirty_ranges.swap(kept);
 		if (m_dirty_ranges.empty()) {
-			RefreshComplete();
+			m_maybe_hash_valid = false;
+			m_dirty_state.store(0, std::memory_order_release);
+			++validity;
 		}
 	}
-	// Removes [begin, end) from sorted, disjoint ranges.
-	static void SubtractRange(std::vector<std::pair<uint64_t, uint64_t>>& ranges, uint64_t begin,
-	                          uint64_t end) {
+	// Returns the sorted, disjoint ranges left after removing [begin, end).
+	[[nodiscard]] static std::vector<std::pair<uint64_t, uint64_t>> SubtractRange(
+	    const std::vector<std::pair<uint64_t, uint64_t>>& ranges, uint64_t begin, uint64_t end) {
 		std::vector<std::pair<uint64_t, uint64_t>> kept;
 		kept.reserve(ranges.size() + 1);
 		for (const auto& [range_begin, range_end]: ranges) {
@@ -242,7 +252,7 @@ public:
 			if (range_begin < begin) kept.emplace_back(range_begin, begin);
 			if (end < range_end) kept.emplace_back(end, range_end);
 		}
-		ranges = std::move(kept);
+		return kept;
 	}
 	// Sorted, disjoint [begin, end) ranges; merges adjacent and overlapping ones.
 	static void AddRange(std::vector<std::pair<uint64_t, uint64_t>>& ranges, uint64_t begin,
@@ -259,18 +269,24 @@ public:
 		ranges.insert(at, {begin, end});
 	}
 
-	[[nodiscard]] bool IsCpuDirty() const { return m_cpu_dirty || m_maybe_cpu_dirty; }
-	[[nodiscard]] bool IsDefinitelyCpuDirty() const { return m_cpu_dirty; }
-	[[nodiscard]] bool IsMaybeCpuDirty() const { return m_maybe_cpu_dirty; }
+	[[nodiscard]] bool IsCpuDirty() const noexcept { return CpuDirtyState() != 0; }
+	[[nodiscard]] bool IsDefinitelyCpuDirty() const noexcept { return (CpuDirtyState() & CpuDirty) != 0; }
+	[[nodiscard]] bool IsMaybeCpuDirty() const noexcept { return (CpuDirtyState() & MaybeCpuDirty) != 0; }
+	enum class RefreshDirt { Clean, Partial, Whole };
+	[[nodiscard]] RefreshDirt CpuRefreshDirt() const noexcept {
+		const auto state = CpuDirtyState();
+		if (state == 0) return RefreshDirt::Clean;
+		return state == (CpuDirty | PartialCpuDirty) ? RefreshDirt::Partial : RefreshDirt::Whole;
+	}
 	void               MarkMaybeCpuDirty() {
-		if (!m_cpu_dirty) {
-			m_maybe_cpu_dirty = true;
+		if (!IsDefinitelyCpuDirty()) {
+			m_dirty_state.store(MaybeCpuDirty, std::memory_order_release);
 			NoteCpuDirty();
 			++validity;
 		}
 	}
 	[[nodiscard]] bool NeedsMaybeCpuHash() const {
-		return m_maybe_cpu_dirty && !m_maybe_hash_valid;
+		return IsMaybeCpuDirty() && !m_maybe_hash_valid;
 	}
 	void SetMaybeCpuHash(uint64_t hash) {
 		if (!NeedsMaybeCpuHash()) {
@@ -283,23 +299,22 @@ public:
 	// guest edges no longer theirs; one with no hash yet only takes one). Reads only (spec_set_cpu_dirty_stop).
 	[[nodiscard]] bool MaybeCpuHashMoved() const { return m_maybe_hash_valid && HashGuestEdges() != m_maybe_cpu_hash; }
 	[[nodiscard]] bool ResolveMaybeCpuHash(uint64_t hash) {
-		if (!m_maybe_cpu_dirty || !m_maybe_hash_valid || m_cpu_dirty) {
+		if (CpuDirtyState() != MaybeCpuDirty || !m_maybe_hash_valid) {
 			EXIT("image cannot resolve maybe-dirty hash\n");
 		}
-		m_maybe_cpu_dirty  = false;
 		m_maybe_hash_valid = false;
-		m_cpu_dirty |= hash != m_maybe_cpu_hash;
-		return m_cpu_dirty;
+		const bool dirty = hash != m_maybe_cpu_hash;
+		m_dirty_state.store(dirty ? CpuDirty : 0, std::memory_order_release);
+		return dirty;
 	}
 
 	void RefreshComplete() {
 		if (!IsCpuDirty()) {
 			EXIT("clean image cannot complete a refresh\n");
 		}
-		m_cpu_dirty        = false;
-		m_maybe_cpu_dirty  = false;
 		m_maybe_hash_valid = false;
-		DropPartialDirty();
+		SetCpuDirtyWithoutRanges(0);
+		++validity;
 	}
 
 	[[nodiscard]] bool IsGpuModified() const noexcept { return m_gpu_modified; }
@@ -491,8 +506,20 @@ private:
 		ImageSerials::Move(serial_slot);
 	}
 	inline static std::atomic<uint64_t> s_cpu_dirty_epoch {1};
-	bool              m_cpu_dirty        = false;
-	bool              m_maybe_cpu_dirty  = false;
+	// Texture-cache writers already serialize dirty-state changes. Publish their summary to the lock-free
+	// clean/whole-image checks, and take the per-image lock only when the vector is relevant.
+	enum : uint8_t { CpuDirty = 1, MaybeCpuDirty = 2, PartialCpuDirty = 4 };
+	[[nodiscard]] uint8_t CpuDirtyState() const noexcept { return m_dirty_state.load(std::memory_order_acquire); }
+	void SetCpuDirtyWithoutRanges(uint8_t state) noexcept {
+		if (IsPartiallyCpuDirty()) {
+			const std::lock_guard lock(m_dirty_ranges_mutex);
+			m_dirty_ranges.clear();
+			m_dirty_state.store(state, std::memory_order_release);
+		} else {
+			m_dirty_state.store(state, std::memory_order_release);
+		}
+	}
+	std::atomic<uint8_t> m_dirty_state {0};
 	bool              m_maybe_hash_valid = false;
 	bool              m_gpu_modified     = false;
 	bool              m_buffer_modified  = false;
@@ -502,7 +529,7 @@ private:
 	BufferFill        m_buffer_fill       = BufferFill::None;
 	uint32_t          m_buffer_fill_value = 0;
 	bool              m_stencil_modified  = false;
-	bool              m_partial_dirty     = false;
+	mutable std::mutex m_dirty_ranges_mutex;
 	std::vector<std::pair<uint64_t, uint64_t>> m_dirty_ranges;
 
 public:

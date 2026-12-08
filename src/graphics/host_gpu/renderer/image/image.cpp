@@ -1165,8 +1165,8 @@ Image::Image(GraphicContext& graphics, CommandScheduler& scheduler, const ImageI
       m_graphics(graphics), m_scheduler(scheduler) {
 	KYTY_PROFILER_FUNCTION();
 	ImageOps::Validate(info);
-	m_cpu_dirty =
-	    !info.data.Empty() && info.metadata.compression == VideoOutCompression::Uncompressed;
+	const bool dirty = !info.data.Empty() && info.metadata.compression == VideoOutCompression::Uncompressed;
+	m_dirty_state.store(dirty ? CpuDirty : 0, std::memory_order_relaxed);
 	if (info.pixel_format == vk::Format::eUndefined) {
 		return;
 	}
@@ -1225,15 +1225,13 @@ Image::Image(GraphicContext& graphics, CommandScheduler& scheduler, const ImageI
 
 void Image::PrepareReuse(const ImageInfo& image_info) {
 	info               = image_info;
-	m_cpu_dirty        = !info.data.Empty() && info.metadata.compression == VideoOutCompression::Uncompressed;
-	m_maybe_cpu_dirty  = false;
 	m_maybe_hash_valid = false;
 	m_maybe_cpu_hash   = 0;
 	m_gpu_modified     = false;
 	m_buffer_modified  = false;
 	m_stencil_modified = false;
-	m_partial_dirty    = false;
-	m_dirty_ranges.clear();
+	const bool dirty = !info.data.Empty() && info.metadata.compression == VideoOutCompression::Uncompressed;
+	SetCpuDirtyWithoutRanges(dirty ? CpuDirty : 0);
 	usage               = {};
 	binding             = {};
 	guest_alias         = false;
@@ -1250,6 +1248,16 @@ void Image::PrepareReuse(const ImageInfo& image_info) {
 	level_begin         = 0;
 	level_end           = 0;
 	++validity;
+}
+
+bool Image::CpuDirtyRangeOverlaps(uint64_t begin, uint64_t end) const {
+	const std::lock_guard lock(m_dirty_ranges_mutex);
+	// Dirty state may have changed while the caller worked out the view's byte interval.
+	const auto state = CpuRefreshDirt();
+	if (state != RefreshDirt::Partial) return state == RefreshDirt::Whole;
+	const auto at = std::upper_bound(m_dirty_ranges.begin(), m_dirty_ranges.end(), begin,
+	                                 [](uint64_t value, const auto& range) { return value < range.second; });
+	return at != m_dirty_ranges.end() && at->first < end;
 }
 
 uint64_t Image::HashGuestEdges() const {
