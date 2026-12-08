@@ -1224,7 +1224,10 @@ Image::Image(GraphicContext& graphics, CommandScheduler& scheduler, const ImageI
 }
 
 void Image::PrepareReuse(const ImageInfo& image_info) {
-	info               = image_info;
+	{
+		const std::lock_guard lock(m_metadata_mutex);
+		info = image_info;
+	}
 	m_maybe_hash_valid = false;
 	m_maybe_cpu_hash   = 0;
 	m_gpu_modified     = false;

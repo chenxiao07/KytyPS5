@@ -1226,8 +1226,12 @@ struct State {
 	// (and the plane, which the normal path's refresh uploads when GPU work wrote it: MarkStencilModified).
 	template <typename Info>
 	[[nodiscard]] bool OpenSegmentWritesImage(const Info& info) const {
+		return OpenSegmentWritesImage(info, info.metadata);
+	}
+	template <typename Info, typename Metadata>
+	[[nodiscard]] bool OpenSegmentWritesImage(const Info& info, const Metadata& metadata) const {
 		return OpenSegmentWrites(info.data.address, info.data.size) ||
-		       (info.HasMetadata() && OpenSegmentWrites(info.metadata.range.address, info.metadata.range.size)) ||
+		       (metadata.kind != decltype(metadata.kind)::None && OpenSegmentWrites(metadata.range.address, metadata.range.size)) ||
 		       (info.HasStencil() && OpenSegmentWrites(info.stencil.address, info.stencil.size));
 	}
 

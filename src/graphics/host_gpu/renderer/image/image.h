@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <mutex>
 #include <compare>
 #include <immintrin.h>
 #include <limits>
@@ -142,6 +143,14 @@ public:
 	// A parked image taken back for `image_info` (TextureCache::TakeParkedImage, the same Vulkan image): the state the
 	// constructor gives a new one, but for its Vulkan image, views and barrier state (and serial: the same object).
 	void PrepareReuse(const ImageInfo& image_info);
+	[[nodiscard]] ImageMetadataInfo MetadataForWorker() const {
+		const std::lock_guard lock(m_metadata_mutex);
+		return info.metadata;
+	}
+	void SetMetadata(const ImageMetadataInfo& metadata) {
+		const std::lock_guard lock(m_metadata_mutex);
+		info.metadata = metadata;
+	}
 	using Barriers = std::vector<vk::ImageMemoryBarrier2>;
 	// `read_after_write`: for a draw that reads the image it writes (bound both as a texture and as storage), which
 	// keeps the barrier after an earlier guest write that a repeated write in the same layout and access skips.
@@ -546,6 +555,7 @@ private:
 	bool              m_stencil_modified  = false;
 	mutable std::mutex m_dirty_ranges_mutex;
 	std::vector<std::pair<uint64_t, uint64_t>> m_dirty_ranges;
+	mutable std::mutex m_metadata_mutex;
 
 public:
 	// (Mode 4 only; last, after every field the other modes read, whose offsets stay as they were.) Changed's stamps: the

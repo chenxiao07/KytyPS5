@@ -3369,7 +3369,7 @@ void TextureCache::PrepareDccClear(ImageId id, const ImageDesc& desc) {
 	if (changed) ++image.validity;
 	if (changed && image.registered) NoteMetaSlot(image, false);
 	image.plain_level_backing.store(false, std::memory_order_relaxed);
-	image.info.metadata    = desc.info.metadata;
+	if (changed) image.SetMetadata(desc.info.metadata);
 	if (changed && image.registered) NoteMetaSlot(image, true);
 	if (changed) ImageSerials::Move(image.serial_slot);
 	auto [entry, inserted] = m_surface_metas.try_emplace(
@@ -4929,7 +4929,7 @@ vk::ImageView TextureCache::FindDepthTarget(ImageId id, const ImageDesc& desc) {
 		if (changed) ++image.validity;
 		if (changed && image.registered) NoteMetaSlot(image, false);
 		image.plain_level_backing.store(false, std::memory_order_relaxed);
-		image.info.metadata = desc.info.metadata;
+		if (changed) image.SetMetadata(desc.info.metadata);
 		if (changed && image.registered) NoteMetaSlot(image, true);
 		if (changed) ImageSerials::Move(image.serial_slot);
 		auto [metadata, inserted] =

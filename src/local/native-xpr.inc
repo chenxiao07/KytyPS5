@@ -3312,7 +3312,7 @@ bool RenderExecutor::NativeXprEmitTargets(const NativeXprDrawState& draw_state, 
 		}
 		auto* image = textures.m_slot_images.try_get(target.id);
 		if (const char* gone = NativeXprTargetGone(image, target)) return Spec::Refuse(gone), false;
-		if (open_writes && (spec->OpenSegmentWritesImage(image->info) || spec->OpenSegmentWritesImage(target.requested))) {
+		if (open_writes && (spec->OpenSegmentWritesImage(image->info, image->MetadataForWorker()) || spec->OpenSegmentWritesImage(target.requested))) {
 			LiveCounters::Add(LiveCounters::SpecTargetOpenWritesN);
 			return Spec::Refuse("target written in its segment"), false;
 		}
@@ -3412,7 +3412,7 @@ bool RenderExecutor::NativeXprEmitTargets(const NativeXprDrawState& draw_state, 
 		const auto acquirable = [&] {
 			return spec != nullptr && Spec::CommitTargetsOn() && !image->depth_id &&
 			       image->backing.subresource_states.empty() && image->backing.state.layout != vk::ImageLayout::eUndefined &&
-			       image->info.metadata == target.requested.metadata;
+			       image->MetadataForWorker() == target.requested.metadata;
 		};
 		const auto leave = [&](bool clear) {
 			auto& pending = spec->pending_targets;

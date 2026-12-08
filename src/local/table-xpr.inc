@@ -3753,7 +3753,7 @@ bool RenderExecutor::TableTransit(const TableImageSet& set, vk::CommandBuffer vk
 		bool is_target = false;
 		if (!TableTargetFits(dep, draw_state, is_target)) return false;
 		if (is_target) continue;
-		if (open_writes && (open_writer->OpenSegmentWritesImage(image->info) || open_writer->OpenSegmentWritesImage(dep.desc.info)))
+		if (open_writes && (open_writer->OpenSegmentWritesImage(image->info, image->MetadataForWorker()) || open_writer->OpenSegmentWritesImage(dep.desc.info)))
 			return reused_written();
 		// An image the shader writes is GPU-modified, CPU-clean and current with buffer writes (as the normal path's
 		// FindTexture leaves a storage image: it acquires it again otherwise). One written since the set was proven this
@@ -3849,7 +3849,7 @@ bool RenderExecutor::TableTransitPlaced(const TableImageSet& set, const NativeXp
 		    image->IsStencilModified() || image->IsMaybeCpuDirty() || image->IsDefinitelyCpuDirty())
 			return false;
 		if (image->info.IsDepth() && (dep.desc.info.metadata.kind == ImageMetadataKind::Htile ||
-		                              image->info.metadata.kind == ImageMetadataKind::Htile))
+		                              image->MetadataForWorker().kind == ImageMetadataKind::Htile))
 			return false;
 		const Image::StateLock lock(*image);
 		const auto&            state = image->backing.state;
