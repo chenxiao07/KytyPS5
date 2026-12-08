@@ -906,7 +906,9 @@ void NoteDeferredSubmitDone(size_t requests) {
 }
 void WaitDeferredSubmits() {
     const auto target = g_deferred_queued.load(std::memory_order_acquire);
-    for (auto done = g_deferred_done.load(std::memory_order_acquire); done < target;
+    // Outstanding submits fit in the recording streams. A positive modular distance is
+    // still pending; a batch completing past the snapshot has already covered it.
+    for (auto done = g_deferred_done.load(std::memory_order_acquire); static_cast<int64_t>(target - done) > 0;
          done = g_deferred_done.load(std::memory_order_acquire)) g_deferred_done.wait(done, std::memory_order_acquire);
 }
 void ReplayInline(ReplayPacket replay, std::span<const Segment> segments) {
