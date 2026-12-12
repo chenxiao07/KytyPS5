@@ -407,7 +407,11 @@ stick or trigger past half way) releases a mouse captured that way, and the mous
 releases it for good (until F7 again). A system dialog (keyboard, save, error) releases the mouse while it shows.
 `-Set KYTY_MOUSE_AUTO=0` leaves the capture to F7 alone; `KYTY_MOUSE_AUTO=1` captures by use even without mouse
 bindings. The captured mouse is read as raw input, without the system's pointer speed or acceleration
-(`-Set KYTY_MOUSE_RAW=0` leaves SDL's mouse hints as the environment sets them). Disabling the option restores
+(`-Set KYTY_MOUSE_RAW=0` leaves SDL's mouse hints as the environment sets them). The click that captures the mouse
+does not reach the game (`-Set KYTY_MOUSE_SWALLOW_CLICK=0`: it does). The mouse turns the camera at each of the
+game's pad reads: each frame the game gets that frame's motion, and motion past full stick deflection carries over to
+the next frames, so a fast flick turns as far as the mouse moved (`-Set KYTY_MOUSE_READ_SYNC=0`: the stick set every
+33 ms as before). Disabling the option restores
 backed-up original icons on the next Play and stops applying these bindings; `launch.json`
 is not rewritten. The keyboard labels remain visible when using a controller.
 Other game versions and ZArchive files are not supported by this option. See the

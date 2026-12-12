@@ -90,6 +90,10 @@ void ResetInputState();
 // Scripted input (live `pad`, automated tours): for `seconds` from now the game reads these stick values (0..255, 128
 // centre; -1: the host's) and these buttons OR-ed into the host's.
 void SetScriptedInput(int left_x, int left_y, int right_x, int right_y, uint32_t buttons, double seconds);
+// The right stick computed at each of the game's pad reads (the mouse camera: the mouse's motion since the last read).
+// Called with the controller's lock held, on the game's thread; false: the stick as last set.
+using RightStickSource = bool (*)(int* x, int* y);
+void SetRightStickSource(RightStickSource source);
 
 int KYTY_SYSV_ABI PadInit();
 int KYTY_SYSV_ABI PadOpen(int user_id, int type, int index, const void* param);
