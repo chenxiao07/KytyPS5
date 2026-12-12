@@ -17,6 +17,7 @@
 #include "graphics/host_gpu/vulkanCommon.h"
 #include "graphics/shader/shaderBindings.h"
 #include "common/assert.h"
+#include "dyn-res.h"
 #include "frame-gen.h"
 #include "fsr-native.h"
 #include "live-switch.h"
@@ -317,7 +318,8 @@ void Stretch(const UpscaleRecord& record, const vk::detail::DispatchLoaderDynami
 	        vk::AccessFlagBits2::eTransferWrite);
 	vk::ImageBlit blit {};
 	blit.srcSubresource = {vk::ImageAspectFlagBits::eColor, record.color_level, record.color_layer, 1};
-	blit.srcOffsets[1]  = vk::Offset3D {static_cast<int32_t>(in.color.extent.width), static_cast<int32_t>(in.color.extent.height), 1};
+	const auto part     = FrameGen::RenderExtent(in); // (dynamic resolution: the part the scene covers)
+	blit.srcOffsets[1]  = vk::Offset3D {static_cast<int32_t>(part.width), static_cast<int32_t>(part.height), 1};
 	blit.dstSubresource = {vk::ImageAspectFlagBits::eColor, record.output_level, record.output_layer, 1};
 	blit.dstOffsets[1]  = vk::Offset3D {static_cast<int32_t>(in.output.extent.width), static_cast<int32_t>(in.output.extent.height),
                                        1};
@@ -590,6 +592,19 @@ void RenderExecutor::RunSuperResolution(CommandBuffer& buffer, const SuperResolu
 	for (uint32_t i = 0; i < 16; i++) inputs.view_to_clip[i] = Word(packet, ViewToClipWord + i);
 	inputs.near_plane = Word(packet, NearWord);
 	inputs.far_plane  = Word(packet, FarWord);
+	// Dynamic resolution (dyn-res.h): the governor's frame; with a control applying its size the upscalers are made for
+	// the largest size and the smallest (the scene's images are the size rendered at, the history kept across them).
+	if (DynRes::Wanted()) {
+		DynRes::OnFrame({inputs.color.extent.width, inputs.color.extent.height},
+		                {inputs.output.extent.width, inputs.output.extent.height}, upscaler,
+		                FrameGen::Enabled() ? FrameGen::PresentedFrames() : 1u);
+		if (DynRes::Controlled() && upscaler) {
+			const auto base  = DynRes::Base();
+			const auto least = DynRes::Least();
+			inputs.capacity  = vk::Extent2D {base.width, base.height};
+			if (least.height != 0) inputs.least = vk::Extent2D {least.width, least.height};
+		}
+	}
 	// The exposure: the float the 1x1 32-bit float texture of slot 5 holds (the game's constants), read as a buffer.
 	ShaderTextureResource exposure_texture {};
 	std::memcpy(exposure_texture.fields, packet.textures[SlotExposure], sizeof(exposure_texture.fields));
@@ -690,8 +705,8 @@ void RenderExecutor::RunSuperResolution(CommandBuffer& buffer, const SuperResolu
 		output.Transit(vk::ImageLayout::eTransferDstOptimal, vk::AccessFlagBits2::eTransferWrite, range(bindings[3]), vk_buffer);
 		vk::ImageBlit blit {};
 		blit.srcSubresource = {vk::ImageAspectFlagBits::eColor, record.color_level, record.color_layer, 1};
-		blit.srcOffsets[1]  = vk::Offset3D {static_cast<int32_t>(inputs.color.extent.width),
-		                                    static_cast<int32_t>(inputs.color.extent.height), 1};
+		const auto part     = FrameGen::RenderExtent(inputs);
+		blit.srcOffsets[1]  = vk::Offset3D {static_cast<int32_t>(part.width), static_cast<int32_t>(part.height), 1};
 		blit.dstSubresource = {vk::ImageAspectFlagBits::eColor, record.output_level, record.output_layer, 1};
 		blit.dstOffsets[1]  = vk::Offset3D {static_cast<int32_t>(inputs.output.extent.width),
 		                                    static_cast<int32_t>(inputs.output.extent.height), 1};

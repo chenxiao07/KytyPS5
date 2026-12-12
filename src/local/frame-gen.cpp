@@ -1,4 +1,5 @@
 #include "frame-gen.h"
+#include "dyn-res.h"
 #include "frame-gen-hudless.h"
 #include "fsr-native.h"
 
@@ -909,8 +910,11 @@ struct FsrRuntimeUpscaler {
 		for (const auto* image: {&inputs.color, &inputs.depth, &inputs.motion, &inputs.output}) {
 			if (image->base_level != 0 || image->base_layer != 0) return false;
 		}
-		if (context != nullptr && (render != inputs.color.extent || display != inputs.output.extent)) Destroy(graphics);
-		if (context == nullptr && !Create(graphics, inputs.color.extent, inputs.output.extent)) return false;
+		// (Made for the largest input, dynamic resolution's smaller parts of it the dispatches' render size: its history kept.)
+		const auto capacity = FrameGen::CapacityExtent(inputs);
+		if (context != nullptr && (render != capacity || display != inputs.output.extent)) Destroy(graphics);
+		if (context == nullptr && !Create(graphics, capacity, inputs.output.extent)) return false;
+		const auto render_part = FrameGen::RenderExtent(inputs);
 		static const float sharpness = [] {
 			const char* value = std::getenv("KYTY_FSR_SHARPNESS");
 			return value != nullptr ? std::clamp(std::strtof(value, nullptr), 0.0f, 1.0f) : 0.6f;
@@ -927,7 +931,7 @@ struct FsrRuntimeUpscaler {
 		// (Render pixels, as DLSS takes them; the game's vectors times their scale: render pixels to the previous position.)
 		dispatch.jitterOffset      = {inputs.jitter_x, inputs.jitter_y};
 		dispatch.motionVectorScale = {inputs.motion_scale_x, inputs.motion_scale_y};
-		dispatch.renderSize        = {render.width, render.height};
+		dispatch.renderSize        = {render_part.width, render_part.height};
 		dispatch.upscaleSize       = {display.width, display.height};
 		dispatch.enableSharpening  = sharpness > 0.0f;
 		dispatch.sharpness         = sharpness;
@@ -1272,9 +1276,9 @@ bool LoadBridge() {
 		}
 		const auto         get = reinterpret_cast<KytyDlssGetApiFn>(dlsym(module, KYTY_DLSS_BRIDGE_ENTRY));
 		const KytyDlssApi* api = get != nullptr ? get() : nullptr;
-		if (api == nullptr || api->abi != KYTY_DLSS_BRIDGE_ABI) {
-			std::printf("DLSS: %s is not a bridge of ABI %d (build it again with tools/local/dlss-bridge/build-dlss-linux.sh)\n",
-			            path.c_str(), KYTY_DLSS_BRIDGE_ABI);
+		if (api == nullptr || api->abi < KYTY_DLSS_BRIDGE_ABI_MIN || api->abi > KYTY_DLSS_BRIDGE_ABI) {
+			std::printf("DLSS: %s is not a bridge of ABI %d-%d (build it again with tools/local/dlss-bridge/build-dlss-linux.sh)\n",
+			            path.c_str(), KYTY_DLSS_BRIDGE_ABI_MIN, KYTY_DLSS_BRIDGE_ABI);
 			dlclose(module);
 			return false;
 		}
@@ -2473,17 +2477,25 @@ bool Upscale(vk::CommandBuffer command, const UpscaleInputs& inputs, const vk::d
 		std::fflush(stdout);
 		return false;
 	}
-	static vk::Extent2D options_render {}, options_output {};
-	if (options_render != inputs.color.extent || options_output != inputs.output.extent) {
+	static vk::Extent2D options_render {}, options_output {}, options_least {};
+	// (Dynamic resolution: the options are for the largest input, the mode for the smallest; a smaller part of the same
+	// images each frame is only the tags' extent, so DLSS keeps its history.)
+	const auto capacity = CapacityExtent(inputs);
+	const auto least    = LeastExtent(inputs);
+	const auto render_part = RenderExtent(inputs);
+	if (options_render != capacity || options_output != inputs.output.extent || options_least != least) {
 		// The mode by the input's share of the output's height (DLSS takes any input size; the mode picks its model and
 		// limits): PS5 Pro's 1512 of 2160 and 1440 are quality, 1080 performance, the output's own DLAA.
-		const double share = static_cast<double>(inputs.color.extent.height) / inputs.output.extent.height;
+		const auto mode_for = [&](uint32_t height) {
+			const double share = static_cast<double>(height) / inputs.output.extent.height;
+			return share >= 0.95   ? sl::DLSSMode::eDLAA
+			       : share >= 0.62 ? sl::DLSSMode::eMaxQuality
+			       : share >= 0.55 ? sl::DLSSMode::eBalanced
+			       : share >= 0.45 ? sl::DLSSMode::eMaxPerformance
+			                       : sl::DLSSMode::eUltraPerformance;
+		};
 		sl::DLSSOptions options {};
-		options.mode = share >= 0.95   ? sl::DLSSMode::eDLAA
-		               : share >= 0.62 ? sl::DLSSMode::eMaxQuality
-		               : share >= 0.55 ? sl::DLSSMode::eBalanced
-		               : share >= 0.45 ? sl::DLSSMode::eMaxPerformance
-		                               : sl::DLSSMode::eUltraPerformance;
+		options.mode = mode_for(capacity.height);
 		options.outputWidth     = inputs.output.extent.width;
 		options.outputHeight    = inputs.output.extent.height;
 		options.colorBuffersHDR = sl::Boolean::eTrue; // (the game's linear HDR scene, before its tone mapping)
@@ -2494,31 +2506,49 @@ bool Upscale(vk::CommandBuffer command, const UpscaleInputs& inputs, const vk::d
 			options.dlaaPreset = options.qualityPreset = options.balancedPreset = options.performancePreset =
 			    options.ultraPerformancePreset = options.ultraQualityPreset = value;
 		}
+		sl::DLSSOptimalSettings settings {};
+		const auto in_range = [&](vk::Extent2D size) {
+			return settings.renderWidthMax == 0 || settings.renderHeightMax == 0 ||
+			       (size.width >= settings.renderWidthMin && size.width <= settings.renderWidthMax &&
+			        size.height >= settings.renderHeightMin && size.height <= settings.renderHeightMax);
+		};
+		(void)g_api.dlss_get_optimal_settings(options, settings);
+		// (Dynamic resolution: the largest input's mode while it takes the smallest too; else the smallest's mode if that
+		// takes the largest, else the largest's with the steps held to its range: NoteUpscalerRange.)
+		if (least != capacity && !in_range(least)) {
+			const auto kept_mode = options.mode;
+			const auto kept      = settings;
+			options.mode         = mode_for(least.height);
+			settings             = {};
+			(void)g_api.dlss_get_optimal_settings(options, settings);
+			if (!in_range(capacity)) {
+				options.mode = kept_mode;
+				settings     = kept;
+			}
+		}
 		if (const auto result = g_api.dlss_set_options(viewport, options); result != sl::Result::eOk) {
 			std::printf("DLSS super resolution: slDLSSSetOptions failed (%s)\n", sl::getResultAsStr(result));
 			std::fflush(stdout);
 			return false;
 		}
-		sl::DLSSOptimalSettings settings {};
-		(void)g_api.dlss_get_optimal_settings(options, settings);
-		std::printf("DLSS super resolution: %ux%u -> %ux%u, mode %u (its range %ux%u-%ux%u)\n", inputs.color.extent.width,
-		            inputs.color.extent.height, inputs.output.extent.width, inputs.output.extent.height,
+		std::printf("DLSS super resolution: %ux%u -> %ux%u, mode %u (its range %ux%u-%ux%u)\n", capacity.width,
+		            capacity.height, inputs.output.extent.width, inputs.output.extent.height,
 		            static_cast<uint32_t>(options.mode), settings.renderWidthMin, settings.renderHeightMin,
 		            settings.renderWidthMax, settings.renderHeightMax);
 		std::fflush(stdout);
-		if (settings.renderWidthMax != 0 && settings.renderHeightMax != 0 &&
-		    (inputs.color.extent.width < settings.renderWidthMin || inputs.color.extent.width > settings.renderWidthMax ||
-		     inputs.color.extent.height < settings.renderHeightMin || inputs.color.extent.height > settings.renderHeightMax)) {
+		if (!in_range(capacity)) {
 			given_up = true;
 			std::printf("DLSS super resolution: the game renders %ux%u, outside what DLSS takes in this mode: the game's "
 			            "image is upscaled without it. A DLSS override for this program in the NVIDIA app (Super Resolution "
 			            "mode or scaling ratio) does this; set it back to the default for kyty_emulator.exe\n",
-			            inputs.color.extent.width, inputs.color.extent.height);
+			            capacity.width, capacity.height);
 			std::fflush(stdout);
 			return false;
 		}
-		options_render = inputs.color.extent;
+		if (least != capacity) Libs::Graphics::DynRes::NoteUpscalerRange(settings.renderWidthMin, settings.renderHeightMin);
+		options_render = capacity;
 		options_output = inputs.output.extent;
+		options_least  = least;
 	}
 	static uint32_t frame = 0;
 	++frame;
@@ -2542,8 +2572,8 @@ bool Upscale(vk::CommandBuffer command, const UpscaleInputs& inputs, const vk::d
 	constants.prevClipToClip      = identity;
 	constants.jitterOffset        = sl::float2(inputs.jitter_x, inputs.jitter_y);
 	// (Streamline's motion vectors are in render-size UV units: its scale makes them so from the game's pixels.)
-	constants.mvecScale = sl::float2(inputs.motion_scale_x / static_cast<float>(inputs.color.extent.width),
-	                                 inputs.motion_scale_y / static_cast<float>(inputs.color.extent.height));
+	constants.mvecScale = sl::float2(inputs.motion_scale_x / static_cast<float>(render_part.width),
+	                                 inputs.motion_scale_y / static_cast<float>(render_part.height));
 	constants.cameraPinholeOffset = sl::float2(0.0f, 0.0f);
 	constants.cameraPos           = sl::float3(0, 0, 0);
 	constants.cameraUp            = sl::float3(0, 1, 0);
@@ -2552,7 +2582,7 @@ bool Upscale(vk::CommandBuffer command, const UpscaleInputs& inputs, const vk::d
 	constants.cameraNear          = inputs.near_plane;
 	constants.cameraFar           = inputs.far_plane;
 	constants.cameraFOV           = inputs.view_to_clip[5] != 0.0f ? 2.0f * std::atan(1.0f / std::fabs(inputs.view_to_clip[5])) : 1.0f;
-	constants.cameraAspectRatio   = static_cast<float>(inputs.color.extent.width) / static_cast<float>(inputs.color.extent.height);
+	constants.cameraAspectRatio   = static_cast<float>(render_part.width) / static_cast<float>(render_part.height);
 	constants.motionVectorsInvalidValue = sl::INVALID_FLOAT;
 	constants.depthInverted             = sl::Boolean::eTrue;
 	constants.cameraMotionIncluded      = sl::Boolean::eTrue;
@@ -2601,7 +2631,7 @@ bool Upscale(vk::CommandBuffer command, const UpscaleInputs& inputs, const vk::d
 		            inputs.far_plane);
 		std::fflush(stdout);
 	}
-	const sl::Extent render {0, 0, inputs.color.extent.width, inputs.color.extent.height};
+	const sl::Extent render {0, 0, render_part.width, render_part.height};
 	const sl::Extent full {0, 0, inputs.output.extent.width, inputs.output.extent.height};
 	// (The game's reactive mask as DLSS's bias towards the current color: 1 rejects the history; untagged, none.)
 	const sl::ResourceTag tags[] {
@@ -2643,13 +2673,17 @@ bool Upscale(vk::CommandBuffer command, const UpscaleInputs& inputs, const vk::d
 	static bool         created = false, failed = false;
 	static uint32_t     reports = 0;
 	if (failed) return false; // (the stretch, every frame, without asking NGX again)
-	if (!created || created_render != inputs.color.extent || created_output != inputs.output.extent) {
+	// (Dynamic resolution: an ABI 4 bridge keeps the feature made for the largest input and evaluates the part the scene
+	// covers; an ABI 3 bridge has the feature made again for each input size, without its history.)
+	const bool subrect   = g_dlss->abi >= 4;
+	const auto input     = subrect ? CapacityExtent(inputs) : RenderExtent(inputs);
+	if (!created || created_render != input || created_output != inputs.output.extent) {
 		// The mode by the input's share of the output's height, as Windows' (Streamline) way: PS5 Pro's 1512 of 2160 and
 		// 1440 are quality, 1080 performance, the output's own DLAA.
-		const double    share = static_cast<double>(inputs.color.extent.height) / inputs.output.extent.height;
+		const double    share = static_cast<double>(input.height) / inputs.output.extent.height;
 		KytyDlssFeature feature {};
-		feature.input_width    = inputs.color.extent.width;
-		feature.input_height   = inputs.color.extent.height;
+		feature.input_width    = input.width;
+		feature.input_height   = input.height;
 		feature.output_width   = inputs.output.extent.width;
 		feature.output_height  = inputs.output.extent.height;
 		feature.quality        = share >= 0.95 ? 0 : share >= 0.62 ? 1 : share >= 0.55 ? 2 : share >= 0.45 ? 3 : 4;
@@ -2670,7 +2704,7 @@ bool Upscale(vk::CommandBuffer command, const UpscaleInputs& inputs, const vk::d
 		            feature.output_width, feature.output_height, Modes[feature.quality]);
 		std::fflush(stdout);
 		created        = true;
-		created_render = inputs.color.extent;
+		created_render = input;
 		created_output = inputs.output.extent;
 	}
 	static auto last = std::chrono::steady_clock::now();
@@ -2697,6 +2731,11 @@ bool Upscale(vk::CommandBuffer command, const UpscaleInputs& inputs, const vk::d
 		return value != nullptr ? std::clamp(static_cast<float>(std::atof(value)), 0.0f, 1.0f) : 0.0f;
 	}();
 	evaluate.sharpness = sharpness;
+	if (subrect) {
+		const auto part        = RenderExtent(inputs);
+		evaluate.render_width  = part.width;
+		evaluate.render_height = part.height;
+	}
 	// (KYTY_SR_LOG: the first two evaluations' images and constants.)
 	static const bool describe = std::getenv("KYTY_SR_LOG") != nullptr;
 	if (describe && reports < 2) {

@@ -23,6 +23,7 @@
 #include "frame-gen.h"
 #include "screenshot.h"
 #include "anti-lag.h"
+#include "dyn-res.h"
 #include "fsr-native.h"
 #include "frame-gen-hudless.h"
 #include "live-counters.h"
@@ -1052,6 +1053,7 @@ struct Presenter::Impl {
 			const int       refresh =
 			    display >= 0 && SDL_GetCurrentDisplayMode(display, &mode) == 0 ? mode.refresh_rate : 0;
 			min_present_interval = std::chrono::nanoseconds(refresh > 0 ? 1000000000LL / refresh : 0);
+			Libs::Graphics::DynRes::NoteRefresh(refresh);
 			// (In release logs too: a refresh read wrong limits what is shown, the game's own frame rate unchanged; #129.)
 			std::printf("Presents limited to the display refresh: %d Hz\n", refresh);
 			std::fflush(stdout);

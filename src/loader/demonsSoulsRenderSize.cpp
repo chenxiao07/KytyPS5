@@ -72,6 +72,7 @@ std::optional<uint64_t> FindUniqueData(const Program& program, std::span<const u
 }
 
 double   g_wide_aspect = 0.0; // the aspect KYTY_RENDER_ASPECT installed (0: 16:9)
+Written  g_trinity_written {};
 uint32_t g_wide_output = 0;   // the output's width InstallWideOutput set (0: the game's 3840)
 
 // The RIP-relative target of the disp32 at `site` + `at`, the instruction `length` bytes long.
@@ -147,6 +148,10 @@ bool InstallWideOutput(const Program& program, int mode, uint32_t width, uint32_
 
 double WideAspect() {
 	return g_wide_aspect;
+}
+
+Written TrinityWritten() {
+	return g_trinity_written;
 }
 
 uint32_t WideOutputWidth() {
@@ -312,6 +317,8 @@ void Install(Program* program) {
 	std::memcpy(reinterpret_cast<void*>(*widths + mode * sizeof(uint32_t)), &size.width, sizeof(uint32_t));
 	std::memcpy(reinterpret_cast<void*>(*heights + mode * sizeof(uint32_t)), &size.height, sizeof(uint32_t));
 	if (hd) DemonsSoulsHdOutput::SetMode(HdUpscaledMode + 1);
+	if (trinity && !hd_pro && !hd)
+		g_trinity_written = {*constant, *widths + mode * sizeof(uint32_t), *heights + mode * sizeof(uint32_t), size};
 	if (aspect_store) {
 		// The projection's aspect: the render size's own, as the game's 2560x1440 has 16/9.
 		const float value = static_cast<float>(static_cast<double>(size.width) / size.height);

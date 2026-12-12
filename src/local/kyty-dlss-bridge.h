@@ -9,7 +9,8 @@
 // IFreemz/shadPS4-Bloodborne-DLSS-FSR.
 //
 // ABI 3 (this copy): UTF-8 paths, the motion vectors' scale for DLSS, and frame generation's camera as the emulator
-// knows it (its matrices, vectors and motion vector scale) instead of a guessed projection.
+// knows it (its matrices, vectors and motion vector scale) instead of a guessed projection. ABI 4: the evaluation's
+// render subrect (dynamic resolution, KYTY_DYN_RES); the emulator still loads ABI 3 bridges.
 
 #ifndef EMULATOR_SRC_LOCAL_KYTY_DLSS_BRIDGE_H_
 #define EMULATOR_SRC_LOCAL_KYTY_DLSS_BRIDGE_H_
@@ -21,7 +22,9 @@
 extern "C" {
 #endif
 
-#define KYTY_DLSS_BRIDGE_ABI 3
+#define KYTY_DLSS_BRIDGE_ABI 4
+// The oldest bridge the emulator still loads (without ABI 4's render subrect: the feature is made again per input size).
+#define KYTY_DLSS_BRIDGE_ABI_MIN 3
 #define KYTY_DLSS_BRIDGE_LIBRARY "libkyty_dlss.so"
 #define KYTY_DLSS_BRIDGE_ENTRY "KytyDlssGetApi"
 
@@ -60,6 +63,10 @@ typedef struct KytyDlssEvaluate {
 	int32_t       reset;
 	float         frame_ms;
 	float         sharpness; // 0..1; 0 leaves the output unsharpened
+	// ABI 4: the top-left part of color, depth and motion the scene covers (dynamic resolution; 0: the feature's input
+	// size). An ABI 3 bridge reads the struct up to `sharpness` only.
+	uint32_t      render_width;
+	uint32_t      render_height;
 } KytyDlssEvaluate;
 
 // DLSS frame generation: frames between two finished frames.

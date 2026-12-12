@@ -176,7 +176,7 @@ CommandScheduler::CommandScheduler(RenderContext& context, GraphicContext& graph
 	      }
 	      uint64_t next = 0;
 	      while (!stop.stop_requested()) {
-		      if (!LiveTrace::g_on.load(std::memory_order_relaxed)) {
+		      if (!LiveTrace::g_on.load(std::memory_order_relaxed) && !LiveTrace::g_gpu_time.load(std::memory_order_relaxed)) {
 			      next = 0;
 			      std::this_thread::sleep_for(std::chrono::milliseconds(5));
 			      continue;
@@ -195,10 +195,12 @@ CommandScheduler::CommandScheduler(RenderContext& context, GraphicContext& graph
 				      if (m_graphics.device.getQueryPoolResults(
 				              static_cast<VkQueryPool>(LiveTrace::g_timestamp_pool), (slot - 1u) * 2u, 2u,
 				              sizeof(times), times, sizeof(uint64_t), vk::QueryResultFlagBits::e64) == vk::Result::eSuccess) {
+					      const auto begin_ns =
+					          static_cast<uint64_t>(static_cast<double>(times[0]) * LiveTrace::g_timestamp_period);
+					      const auto end_ns = static_cast<uint64_t>(static_cast<double>(times[1]) * LiveTrace::g_timestamp_period);
 					      LiveTrace::Event(LiveTrace::GpuSpan, next);
-					      LiveTrace::Event(LiveTrace::GpuSpanNs,
-					                       static_cast<uint64_t>(static_cast<double>(times[0]) * LiveTrace::g_timestamp_period),
-					                       static_cast<uint64_t>(static_cast<double>(times[1]) * LiveTrace::g_timestamp_period));
+					      LiveTrace::Event(LiveTrace::GpuSpanNs, begin_ns, end_ns);
+					      if (const auto span = LiveTrace::g_gpu_span; span != nullptr) span(begin_ns, end_ns);
 				      }
 			      }
 			      ++next;
