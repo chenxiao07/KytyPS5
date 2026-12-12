@@ -15,7 +15,9 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cctype>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdio>
@@ -105,6 +107,43 @@ struct MouseJoystickState {
 
 MouseJoystickState g_mouse;
 bool               g_mouse_user_off = false; // F7 let the mouse go: no auto-grab until F7 again
+
+// The click that takes the mouse (KYTY_MOUSE_AUTO) only takes it: it does not reach the game (an attack on R1) with its
+// release (KYTY_MOUSE_SWALLOW_CLICK=0: it does).
+static bool    g_swallow_next_down = false;
+static uint8_t g_swallowed_button  = 0;
+
+// The mouse camera at the game's pad reads (KYTY_MOUSE_READ_SYNC=0: the stick set every MOUSE_POLL_INTERVAL_MS as
+// before): the motion since the game's last read turns into the stick it reads, so each frame the game gets the mouse's
+// motion of that frame, not of a 33 ms window two frames share. Motion past full deflection carries over to the next
+// reads (at most MOUSE_CARRY_READS reads' worth), so a fast flick turns as far as the mouse went.
+static std::atomic<int>  g_read_dx {0}, g_read_dy {0}; // counts since the last read (the event thread adds)
+static std::atomic<bool> g_read_active {false};        // the camera has the mouse, focused, no system dialog
+struct MouseReadState {
+	double   carry_x = 0, carry_y = 0;
+	uint64_t last_ns = 0;
+	int      out_x = 128, out_y = 128;
+};
+static MouseReadState g_mouse_read; // the game's reading thread's (under the controller's lock)
+constexpr double MOUSE_READ_MIN_MS  = 4.0;  // a second read within this long gets the first's stick
+constexpr double MOUSE_READ_MAX_MS  = 50.0; // a longer gap counts as this long (a load, a pause)
+constexpr double MOUSE_CARRY_READS  = 3.0;
+
+static bool MouseReadSync() {
+	static const bool sync = [] {
+		const char* value = std::getenv("KYTY_MOUSE_READ_SYNC");
+		return value == nullptr || std::string_view(value) != "0";
+	}();
+	return sync;
+}
+
+static bool MouseSwallowClick() {
+	static const bool swallow = [] {
+		const char* value = std::getenv("KYTY_MOUSE_SWALLOW_CLICK");
+		return value == nullptr || std::string_view(value) != "0";
+	}();
+	return swallow;
+}
 
 // The mouse's use that takes it as the camera (KYTY_MOUSE_AUTO): this much motion within the window...
 constexpr int      MOUSE_AUTO_MIN_MOVE  = 8;   // pixels (|x| + |y|), so a mouse resting on the desk does not
@@ -496,6 +535,56 @@ void CenterMouseStick() {
 	g_mouse.output = false;
 }
 
+// MouseToJoystick's mapping at the game's read (MouseReadSync): the counts since the last read as the 33 ms window's
+// equivalent (the same sensitivity and deflection, from the same speed), the counts past full deflection carried over.
+bool MouseStickAtRead(int* x, int* y) {
+	auto& state = g_mouse_read;
+	if (!g_read_active.load(std::memory_order_acquire)) {
+		state = {};
+		return false;
+	}
+	const uint64_t now = static_cast<uint64_t>(
+	    std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
+	const double elapsed_ms = state.last_ns == 0 ? 1000.0 / 60.0 : static_cast<double>(now - state.last_ns) / 1e6;
+	if (state.last_ns != 0 && elapsed_ms < MOUSE_READ_MIN_MS) {
+		*x = state.out_x;
+		*y = state.out_y;
+		return true;
+	}
+	state.last_ns = now;
+
+	const double counts_x = state.carry_x + g_read_dx.exchange(0, std::memory_order_acq_rel);
+	const double counts_y = state.carry_y + g_read_dy.exchange(0, std::memory_order_acq_rel);
+	const double distance = std::hypot(counts_x, counts_y);
+	state.carry_x = state.carry_y = 0;
+	if (distance < 0.5) {
+		state.out_x = state.out_y = 128;
+		*x = *y = 128;
+		return true;
+	}
+
+	const double sensitivity = GetInputMap().MouseSensitivity();
+	const double window      = static_cast<double>(MOUSE_POLL_INTERVAL_MS) / std::clamp(elapsed_ms, MOUSE_READ_MIN_MS, MOUSE_READ_MAX_MS);
+	double       deflection  = distance * window * sensitivity + 16.0;
+	if (deflection > 128.0) {
+		// Full deflection takes (128 - 16) / sensitivity counts a window: the rest waits for the next reads.
+		const double used  = (128.0 - 16.0) / sensitivity / window;
+		const double carry = std::min(distance - used, used * MOUSE_CARRY_READS);
+		state.carry_x      = counts_x / distance * carry;
+		state.carry_y      = counts_y / distance * carry;
+		deflection         = 128.0;
+	}
+	deflection = std::max(deflection, 64.0);
+	const auto map_axis = [&](double counts) {
+		return std::clamp(128 + static_cast<int>(std::lround(counts / distance * deflection)), 0, 255);
+	};
+	state.out_x = map_axis(counts_x);
+	state.out_y = map_axis(counts_y);
+	*x          = state.out_x;
+	*y          = state.out_y;
+	return true;
+}
+
 bool SetRelativeMouseMode(bool enabled) {
 	if (SDL_SetRelativeMouseMode(enabled ? SDL_TRUE : SDL_FALSE) == 0) {
 		return true;
@@ -517,6 +606,9 @@ void HostInputInit() {
 		SDL_SetHint(SDL_HINT_MOUSE_RELATIVE_SCALING, "0");
 		SDL_SetHint(SDL_HINT_MOUSE_RELATIVE_SPEED_SCALE, "1");
 		SDL_SetHint(SDL_HINT_MOUSE_RELATIVE_SYSTEM_SCALE, "0");
+	}
+	if (MouseReadSync()) {
+		Controller::SetRightStickSource(MouseStickAtRead);
 	}
 }
 
@@ -555,6 +647,15 @@ bool HostInputDefaultKeysUsed() {
 
 void HostInputMouseButton(uint8_t mouse_button, bool down) {
 	const auto& map = GetInputMap();
+	if (down && g_swallow_next_down) {
+		g_swallow_next_down = false;
+		g_swallowed_button  = mouse_button;
+		return;
+	}
+	if (!down && mouse_button != 0 && mouse_button == g_swallowed_button) {
+		g_swallowed_button = 0;
+		return;
+	}
 	if (map.Custom() && mouse_button != 0) {
 		SetInput(Input {SDLK_UNKNOWN, mouse_button}, down);
 	}
@@ -635,10 +736,13 @@ static bool EnableMouseCamera(bool automatic) {
 	g_mouse.automatic = automatic;
 	g_mouse.next_poll = SDL_GetTicks64() + MOUSE_POLL_INTERVAL_MS;
 	g_auto_motion     = 0;
+	g_read_dx.store(0);
+	g_read_dy.store(0);
 	return true;
 }
 
 static void DisableMouseCamera() {
+	g_read_active.store(false, std::memory_order_release);
 	SetRelativeMouseMode(false);
 	CenterMouseStick();
 	g_mouse       = {};
@@ -672,6 +776,10 @@ void HostInputToggleMouseToJoystick() {
 }
 
 void HostInputMouseActivity(int delta_x, int delta_y, bool button) {
+	if (g_mouse.enabled && !g_mouse.suspended && !button && MouseReadSync()) {
+		g_read_dx.fetch_add(delta_x, std::memory_order_acq_rel);
+		g_read_dy.fetch_add(delta_y, std::memory_order_acq_rel);
+	}
 	if (g_mouse.enabled || g_mouse_user_off || !MouseAutoGrab() || SDL_GetKeyboardFocus() == nullptr) {
 		return;
 	}
@@ -687,6 +795,7 @@ void HostInputMouseActivity(int delta_x, int delta_y, bool button) {
 		}
 	}
 	if (EnableMouseCamera(true)) {
+		g_swallow_next_down = button && MouseSwallowClick();
 		LOGF("Mouse to right stick: enabled by the mouse's use (F7 to release; the pad's use releases it)\n");
 	}
 }
@@ -704,6 +813,7 @@ void HostInputSuspendMouse(bool suspend) {
 		return;
 	}
 	if (suspend) {
+		g_read_active.store(false, std::memory_order_release);
 		SetRelativeMouseMode(false);
 		CenterMouseStick();
 		g_mouse.suspended = true;
@@ -783,6 +893,7 @@ bool HostInputWaitEvent(SDL_Event* event) {
 		return wheel_ms >= 0 ? std::min(timeout_ms, wheel_ms) : timeout_ms;
 	};
 	if (!g_mouse.enabled || g_mouse.suspended || SDL_GetKeyboardFocus() == nullptr) {
+		g_read_active.store(false, std::memory_order_release);
 		CenterMouseStick();
 		const uint64_t now = SDL_GetTicks64();
 		if (g_cursor_moved == 0) g_cursor_moved = now;
@@ -809,7 +920,22 @@ bool HostInputWaitEvent(SDL_Event* event) {
 		return false;
 	}
 
-	const int timeout_ms = capped(PollMouse(SDL_GetTicks64()));
+	int timeout_ms = 0;
+	if (MouseReadSync()) {
+		// (The game's reads take the motion: MouseStickAtRead. SDL's own sum is only emptied here.)
+		int ignored_x = 0;
+		int ignored_y = 0;
+		SDL_GetRelativeMouseState(&ignored_x, &ignored_y);
+		if (!g_read_active.load(std::memory_order_acquire)) {
+			g_read_dx.store(0);
+			g_read_dy.store(0);
+		}
+		g_mouse.output = true; // (the game's reads set the stick: centred when the camera lets the mouse go)
+		g_read_active.store(true, std::memory_order_release);
+		timeout_ms = capped(100);
+	} else {
+		timeout_ms = capped(PollMouse(SDL_GetTicks64()));
+	}
 	SDL_ClearError();
 	if (SDL_WaitEventTimeout(event, timeout_ms) != 0) {
 		return true;
