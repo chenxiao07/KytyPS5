@@ -21,6 +21,13 @@ void               HostInputMouseButton(uint8_t mouse_button, bool down);
 // Wheel notches (up > 0, down < 0) on the controls mapped to Mouse:WheelUp / Mouse:WheelDown: a short press each.
 void               HostInputMouseWheel(int notches);
 void               HostInputToggleMouseToJoystick();
+// The mouse moved (its pixels) or a button went down over the focused window: its use takes it as the camera (relative
+// mode) unless F7 let it go or KYTY_MOUSE_AUTO=0 (unset: when the keymap maps a mouse button or the wheel).
+void               HostInputMouseActivity(int delta_x, int delta_y, bool button);
+// A pad's button or stick in use: the mouse taken by its use (not by F7) is let go.
+void               HostInputPadActivity();
+// A system dialog shows (it takes the cursor): the mouse camera lets the mouse go until it closes.
+void               HostInputSuspendMouse(bool suspend);
 [[nodiscard]] bool HostInputWaitEvent(SDL_Event* event);
 
 } // namespace Libs::Graphics

@@ -2,6 +2,7 @@
 
 #include "SDL_error.h"
 #include "SDL_events.h"
+#include "SDL_hints.h"
 #include "SDL_keyboard.h"
 #include "SDL_keycode.h"
 #include "SDL_mouse.h"
@@ -98,9 +99,18 @@ struct MouseJoystickState {
 	bool     enabled   = false;
 	bool     output    = false;
 	uint64_t next_poll = 0;
+	bool     automatic = false; // taken by the mouse's own use (KYTY_MOUSE_AUTO), not F7
+	bool     suspended = false; // let go while a system dialog shows (it takes the cursor)
 };
 
 MouseJoystickState g_mouse;
+bool               g_mouse_user_off = false; // F7 let the mouse go: no auto-grab until F7 again
+
+// The mouse's use that takes it as the camera (KYTY_MOUSE_AUTO): this much motion within the window...
+constexpr int      MOUSE_AUTO_MIN_MOVE  = 8;   // pixels (|x| + |y|), so a mouse resting on the desk does not
+constexpr uint64_t MOUSE_AUTO_WINDOW_MS = 250; // ...within this long
+static int         g_auto_motion        = 0;
+static uint64_t    g_auto_motion_start  = 0;
 
 std::size_t ControlFromName(std::string_view name) {
 	const auto info = std::find_if(CONTROL_INFO.begin(), CONTROL_INFO.end(),
@@ -240,6 +250,12 @@ public:
 	}
 	[[nodiscard]] bool  Custom() const { return m_size != 0; }
 	[[nodiscard]] float MouseSensitivity() const { return m_mouse_sensitivity; }
+	// A mapping takes a mouse button or a wheel notch (alone or in a combo): the keymap plays with the mouse.
+	[[nodiscard]] bool UsesMouse() const {
+		return std::any_of(m_bindings.begin(), m_bindings.begin() + m_size, [](const auto& item) {
+			return item.input.mouse_button != 0 || item.first.mouse_button != 0;
+		});
+	}
 
 	// The control a press of `input` starts: a combo's whose first input `held` says is down (of two such, the one
 	// given first), else its own.
@@ -491,6 +507,17 @@ bool SetRelativeMouseMode(bool enabled) {
 
 void HostInputInit() {
 	GetInputMap();
+	// The mouse camera's counts as the mouse sends them (KYTY_MOUSE_RAW=0: SDL's and the environment's settings): raw
+	// input in relative mode (not the cursor warped back to the centre and its moves read), no scaling of the deltas by
+	// the window or a speed factor, and not the system's pointer speed and acceleration curve. (SDL 2's defaults, set
+	// here explicitly; an SDL_* environment variable still wins, SDL_MOUSE_RELATIVE_MODE_WARP=1 for a remote desktop.)
+	const char* raw = std::getenv("KYTY_MOUSE_RAW");
+	if (raw == nullptr || std::string_view(raw) != "0") {
+		SDL_SetHint(SDL_HINT_MOUSE_RELATIVE_MODE_WARP, "0");
+		SDL_SetHint(SDL_HINT_MOUSE_RELATIVE_SCALING, "0");
+		SDL_SetHint(SDL_HINT_MOUSE_RELATIVE_SPEED_SCALE, "1");
+		SDL_SetHint(SDL_HINT_MOUSE_RELATIVE_SYSTEM_SCALE, "0");
+	}
 }
 
 // The Steam Deck build leaves the keyboard's default pad keys out (KYTY_DECK_KEYBOARD=1 keeps them): started outside
@@ -596,24 +623,99 @@ void HostInputReleaseHeld(bool keys) {
 	g_wheel = {};
 }
 
-void HostInputToggleMouseToJoystick() {
-	if (g_mouse.enabled) {
-		SetRelativeMouseMode(false);
-		CenterMouseStick();
-		g_mouse = {};
-		LOGF("Mouse to right stick: disabled\n");
-		return;
-	}
-
+static bool EnableMouseCamera(bool automatic) {
 	if (!SetRelativeMouseMode(true)) {
-		return;
+		return false;
 	}
 	int ignored_x = 0;
 	int ignored_y = 0;
 	SDL_GetRelativeMouseState(&ignored_x, &ignored_y);
+	g_mouse           = {};
 	g_mouse.enabled   = true;
+	g_mouse.automatic = automatic;
 	g_mouse.next_poll = SDL_GetTicks64() + MOUSE_POLL_INTERVAL_MS;
-	LOGF("Mouse to right stick: enabled (F7 to release)\n");
+	g_auto_motion     = 0;
+	return true;
+}
+
+static void DisableMouseCamera() {
+	SetRelativeMouseMode(false);
+	CenterMouseStick();
+	g_mouse       = {};
+	g_auto_motion = 0;
+}
+
+// KYTY_MOUSE_AUTO: 0 only F7 takes the mouse; 1 its use takes it too; unset: its use takes it when the keymap plays
+// with the mouse (a mapping of a mouse button or the wheel), so a pad-only setup never loses its cursor to a bumped mouse.
+static bool MouseAutoGrab() {
+	static const bool automatic = [] {
+		const char* value = std::getenv("KYTY_MOUSE_AUTO");
+		if (value != nullptr && std::string_view(value) == "0") return false;
+		if (value != nullptr && std::string_view(value) == "1") return true;
+		return GetInputMap().UsesMouse();
+	}();
+	return automatic;
+}
+
+void HostInputToggleMouseToJoystick() {
+	if (g_mouse.enabled) {
+		DisableMouseCamera();
+		g_mouse_user_off = true;
+		LOGF("Mouse to right stick: disabled (F7 to take it again)\n");
+		return;
+	}
+
+	g_mouse_user_off = false;
+	if (EnableMouseCamera(false)) {
+		LOGF("Mouse to right stick: enabled (F7 to release)\n");
+	}
+}
+
+void HostInputMouseActivity(int delta_x, int delta_y, bool button) {
+	if (g_mouse.enabled || g_mouse_user_off || !MouseAutoGrab() || SDL_GetKeyboardFocus() == nullptr) {
+		return;
+	}
+	if (!button) {
+		const uint64_t now = SDL_GetTicks64();
+		if (g_auto_motion == 0 || now > g_auto_motion_start + MOUSE_AUTO_WINDOW_MS) {
+			g_auto_motion       = 0;
+			g_auto_motion_start = now;
+		}
+		g_auto_motion += std::abs(delta_x) + std::abs(delta_y);
+		if (g_auto_motion < MOUSE_AUTO_MIN_MOVE) {
+			return;
+		}
+	}
+	if (EnableMouseCamera(true)) {
+		LOGF("Mouse to right stick: enabled by the mouse's use (F7 to release; the pad's use releases it)\n");
+	}
+}
+
+void HostInputPadActivity() {
+	if (!g_mouse.enabled || !g_mouse.automatic) {
+		return;
+	}
+	DisableMouseCamera();
+	LOGF("Mouse to right stick: released for the pad (the mouse's use takes it again)\n");
+}
+
+void HostInputSuspendMouse(bool suspend) {
+	if (!g_mouse.enabled || g_mouse.suspended == suspend) {
+		return;
+	}
+	if (suspend) {
+		SetRelativeMouseMode(false);
+		CenterMouseStick();
+		g_mouse.suspended = true;
+		return;
+	}
+	if (SetRelativeMouseMode(true)) {
+		int ignored_x = 0;
+		int ignored_y = 0;
+		SDL_GetRelativeMouseState(&ignored_x, &ignored_y);
+		g_mouse.suspended = false;
+		g_mouse.next_poll = SDL_GetTicks64() + MOUSE_POLL_INTERVAL_MS;
+	}
 }
 
 int PollMouse(uint64_t now_ms) {
@@ -680,7 +782,7 @@ bool HostInputWaitEvent(SDL_Event* event) {
 	const auto capped   = [wheel_ms](int timeout_ms) {
 		return wheel_ms >= 0 ? std::min(timeout_ms, wheel_ms) : timeout_ms;
 	};
-	if (!g_mouse.enabled || SDL_GetKeyboardFocus() == nullptr) {
+	if (!g_mouse.enabled || g_mouse.suspended || SDL_GetKeyboardFocus() == nullptr) {
 		CenterMouseStick();
 		const uint64_t now = SDL_GetTicks64();
 		if (g_cursor_moved == 0) g_cursor_moved = now;
