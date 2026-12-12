@@ -26,6 +26,9 @@
 namespace SceneTags {
 
 inline constexpr uint32_t None         = 0;
+// The pipelines bound before the game's first scene (boot, title, menus, the character's load), as a scene of their own:
+// warmed while the game waits at its title (the first 3D frame there compiled one for 0.56 s with a cold driver cache).
+inline constexpr uint32_t Title        = 0xffffffffu;
 inline constexpr int64_t  KnownSeconds = 60;
 
 struct State {
@@ -48,6 +51,7 @@ inline State& Get() {
 
 // A Demon's Souls map id as the game names it: m04_01_00_00 -> 0x04010000.
 inline std::string Name(uint32_t scene) {
+	if (scene == Title) return "title";
 	char text[16];
 	std::snprintf(text, sizeof(text), "m%02x_%02x_%02x_%02x", scene >> 24u, (scene >> 16u) & 0xffu, (scene >> 8u) & 0xffu,
 	              scene & 0xffu);
@@ -76,10 +80,14 @@ inline void Enter(uint32_t scene) {
 // A pipeline of recipe `recipe` bound in the current scene (BindPipelineHandle: once per scene).
 inline void NoteUse(uint64_t recipe) {
 	auto&      s     = Get();
-	const auto scene = s.current.load(std::memory_order_acquire);
-	if (scene == None || recipe == 0) return;
+	auto       scene = s.current.load(std::memory_order_acquire);
+	if (recipe == 0) return;
+	if (scene == None) scene = Title;
 	std::lock_guard lock(s.mutex);
-	if (s.tags[scene].insert(recipe).second) s.dirty = true;
+	if (s.tags[scene].insert(recipe).second) {
+		s.dirty = true;
+		if (scene == Title) s.visits[Title] = 1; // (known once noted: the title is met every session)
+	}
 }
 
 // Whether `scene` was played long enough in an earlier session for its recipes to stand for it.

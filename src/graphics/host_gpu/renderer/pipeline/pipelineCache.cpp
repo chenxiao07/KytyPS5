@@ -4786,6 +4786,13 @@ void PipelineCache::RunWarmup(WarmupSettings settings) {
 			// hold would make every recorded pipeline before its first scene.)
 			while (m_game_held.load(std::memory_order_acquire) && !m_warmup_stop.load(std::memory_order_relaxed))
 				std::this_thread::sleep_for(std::chrono::milliseconds(100));
+			// The pipelines an earlier session bound before its first scene (SceneTags::Title) first, while the game is
+			// at its title: they were made by its draws there otherwise, at once (the 3D title's first frame: 0.56 s).
+			// KYTY_TITLE_WARMUP=0: none.
+			if (const char* title = std::getenv("KYTY_TITLE_WARMUP");
+			    !(title != nullptr && std::string_view(title) == "0") && SceneTags::Current() == SceneTags::None &&
+			    SceneTags::Knows(SceneTags::Title) && !m_warmup_stop.load(std::memory_order_relaxed))
+				WarmScene(SceneTags::Title, settings.compute_video, true);
 			const auto scene_wait_begin = std::chrono::steady_clock::now();
 			while (SceneTags::Current() == SceneTags::None && !m_warmup_stop.load(std::memory_order_relaxed) &&
 			       std::chrono::steady_clock::now() - scene_wait_begin < std::chrono::seconds(SceneWaitSeconds))
@@ -4854,8 +4861,9 @@ void PipelineCache::RunWarmup(WarmupSettings settings) {
 void PipelineCache::WarmScene(uint32_t scene, uint64_t compute_video, bool in_memory) {
 	auto& programs = *m_program_cache;
 	m_scenes_warmed.insert(scene);
+	const bool table_ahead = ::kyty_local_speculate_mode.load(std::memory_order_relaxed) == 4 && scene != SceneTags::Title;
 	// (Mode 4) What the earlier batches made ahead that no draw took dropped, before this scene posts its own.
-	if (::kyty_local_speculate_mode.load(std::memory_order_relaxed) == 4) DropTableAheadUnmet();
+	if (table_ahead) DropTableAheadUnmet();
 	bool known = scene != SceneTags::None && SceneTags::Knows(scene);
 	std::unordered_set<uint64_t> only;
 	if (known) only = SceneTags::Recipes(scene);
@@ -4904,6 +4912,8 @@ void PipelineCache::WarmScene(uint32_t scene, uint64_t compute_video, bool in_me
 	}
 	if (known) {
 		PipelineCacheLog("Scene warmup: {}: its {} recorded pipelines", SceneTags::Name(scene), present);
+	} else if (scene == SceneTags::Title) {
+		return; // (not every recorded one at the title: the first scene's warmup does that where needed)
 	} else {
 		PipelineCacheLog("Scene warmup: {}: not known yet, every recorded pipeline",
 		                 scene != SceneTags::None ? SceneTags::Name(scene) : std::string("no scene"));
@@ -4914,7 +4924,7 @@ void PipelineCache::WarmScene(uint32_t scene, uint64_t compute_video, bool in_me
 	// (Mode 4) The scene's recorded table pairs' table programs queued on the ahead pool now, before its draws meet them,
 	// ahead of its pipelines, and their table pipelines once both programs of a pair are made (ProgramCache::PostTableAhead).
 	// The plans an earlier scene's jobs pinned that no lookup released let go first (ProgramCache::AheadJob).
-	if (::kyty_local_speculate_mode.load(std::memory_order_relaxed) == 4) {
+	if (table_ahead) {
 		{
 			Common::LockGuard lock(m_mutex);
 			programs.ReleasePlanPins();
@@ -5110,8 +5120,8 @@ void PipelineCache::WarmPipelines(uint64_t compute_video, bool background, const
 		}
 		jobs.push_back(std::move(job));
 	}
-	if (only != nullptr) {
-		// (A later scene's: what an earlier one made, or the game, stays.)
+	if (only != nullptr || !m_scenes_warmed.empty()) {
+		// (A later scene's, or every one after the title's: what an earlier one made, or the game, stays.)
 		Common::LockGuard lock(m_mutex);
 		std::erase_if(jobs, [&](const Job& job) {
 			return job.compute != nullptr ? m_compute_pipelines.contains(job.compute->handle.id) : m_graphics_pipelines.contains(job.key);
