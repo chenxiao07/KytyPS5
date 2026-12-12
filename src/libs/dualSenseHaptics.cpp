@@ -11,6 +11,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
+#include <mutex>
 #include <string>
 
 // Shared by the Windows and Linux routes below: the rumble motors driven from each haptic block, and the
@@ -38,8 +39,21 @@ float    g_vibration_motor_onset = 0.025f;
 // v20261031 an enchanted weapon's hum came at 0.13-0.39 after the gain 4 (the earlier log's 0.02-0.04 was a quieter
 // spell), a minute long, over the onset all along; hits reach 0.8-1.0. KYTY_DUALSENSE_VIBRATION_MOTOR_SUSTAIN_MS.
 float    g_vibration_motor_sustain_ms = 500.0f;
+// The motors step once per this much haptic audio (the peak of all blocks in it), as the other pads' path does per
+// 1024 frames: the decay, onset and sustain above are tuned for 21.3 ms reports, but the game writes 256-frame
+// (5.3 ms) blocks, so per block the hold fell four times too fast and a steady hum's noisy per-block peaks rose over
+// its average by more than the onset, re-arming the motors for a whole second enchant (issue #239, the reporter's
+// v20261101 comment). 0: per block, as before. KYTY_DUALSENSE_VIBRATION_MOTOR_STEP_MS.
+float    g_vibration_motor_step_ms = 1024.0f * 1000.0f / 48000.0f;
 
 void ReadMotorSettings() {
+	// KYTY_DUALSENSE_VIBRATION_MOTOR_STEP_MS=<0..100>: the haptic audio per motor step (0: every block).
+	if (const char* value = std::getenv("KYTY_DUALSENSE_VIBRATION_MOTOR_STEP_MS"); value != nullptr) {
+		const auto ms = std::strtof(value, nullptr);
+		if (ms >= 0.0f && ms <= 100.0f) {
+			g_vibration_motor_step_ms = ms;
+		}
+	}
 	// KYTY_DUALSENSE_VIBRATION_MOTOR_GAIN=<float> scales the rumble motors' drive (0 leaves them off
 	// and the actuators alone, 2.0 is the mainline's reference, 4 doubles it).
 	if (const char* value = std::getenv("KYTY_DUALSENSE_VIBRATION_MOTOR_GAIN"); value != nullptr) {
@@ -86,6 +100,24 @@ extern float g_gain; // the route's vibration gain (the Windows and Linux sectio
 // haptic-audio path (its Queue(): peak -> SDL_RumbleGamepad), used here for a DualSense on Bluetooth,
 // where the actuators are heard far more than they are felt.
 void RumbleFromHaptics(float left, float right, float block_ms) {
+	static std::mutex mutex;
+	std::lock_guard   lock(mutex);
+	// Gather blocks into one step (the peak of them all, their whole length) before the motors move.
+	static float step_peak[2] = {0.0f, 0.0f};
+	static float step_ms      = 0.0f;
+	if (g_vibration_motor_step_ms > 0.0f) {
+		step_peak[0] = std::max(step_peak[0], left);
+		step_peak[1] = std::max(step_peak[1], right);
+		step_ms += std::max(block_ms, 0.0f);
+		if (step_ms < g_vibration_motor_step_ms) {
+			return;
+		}
+		left         = step_peak[0];
+		right        = step_peak[1];
+		block_ms     = step_ms;
+		step_peak[0] = step_peak[1] = 0.0f;
+		step_ms                     = 0.0f;
+	}
 	// Hold with a decay instead of dropping to the block's own peak: consecutive hits arrive in separate
 	// blocks, and the motors should not fall silent in the gaps between them.
 	//
