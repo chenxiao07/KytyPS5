@@ -66,7 +66,7 @@ partial class MainWindow : Window {
 	int pageIndex;
 
 	TextBox gamePath, extraArgs;
-	ComboBox resolution, ratio, render, upscaler, dlssModel, sharpness, output, quality, frameGen, language, audioOutput, hud, uiLanguage, gpu;
+	ComboBox resolution, ratio, render, upscaler, dlssModel, dynRes, dynResFloor, sharpness, output, quality, frameGen, language, audioOutput, hud, uiLanguage, gpu;
 	// The Sharpening row's value for each upscaler ("0" to "0.9"), and the upscaler whose value it shows.
 	string dlssSharpness = "0", fsrSharpness = "0.6", sharpnessShown = "";
 	CheckBox fullscreen, aspect, wideBars, hdr, fps120, vsync, lowLatency, fsr, cheats, redzone, safeGpu, ecores, presentDirect, vrrFlips,
@@ -552,6 +552,22 @@ partial class MainWindow : Window {
 		                     new Choice(T("dlssmodel.l"), "L"), new Choice(T("dlssmodel.e"), "E") };
 		dlssModel = Combo(models, Math.Max(0, Array.FindIndex(models, c => (string)c.Value == S.Str("dlss_preset"))));
 		dlssModel.IsEnabled = Value(upscaler) as string == "dlss";
+		// Dynamic resolution (KYTY_DYN_RES, KYTY_DYN_RES_COARSE, KYTY_DYN_RES_FLOOR): with DLSS or FSR 3 the effects
+		// (reflections) are lowered first under GPU load, then, when chosen, the render resolution (each step re-creates
+		// the 3D's targets: a short hitch).
+		var dynModes = new[] { new Choice(T("dynres.off"), ""), new Choice(T("dynres.effects"), "effects"),
+		                       new Choice(T("dynres.full"), "full") };
+		dynRes = Combo(dynModes, Math.Max(0, Array.FindIndex(dynModes, c => (string)c.Value == S.Str("dyn_res"))));
+		var dynFloors = new[] { new Choice("75 %", "0.75"), new Choice("62.5 %", "0.625"), new Choice("50 %", "0.5") };
+		dynResFloor = Combo(dynFloors, Math.Max(0, Array.FindIndex(dynFloors, c => (string)c.Value == S.Str("dyn_res_floor"))));
+		Action showDynRes = () => {
+			var up = Value(upscaler) as string;
+			dynRes.IsEnabled = up == "dlss" || up == "fsr";
+			dynResFloor.IsEnabled = dynRes.IsEnabled && Value(dynRes) as string == "full";
+		};
+		showDynRes();
+		dynRes.SelectionChanged += (s, e) => showDynRes();
+		upscaler.SelectionChanged += (s, e) => showDynRes();
 		// The upscaler's sharpening (KYTY_DLSS_SHARPNESS, KYTY_FSR_SHARPNESS): one row for the chosen upscaler, each with a
 		// value of its own: DLSS none by default (the game's own TAA sharpens, DLSS does not: issue #224), FSR 3 its 0.6
 		// (issue #227).
@@ -613,6 +629,8 @@ partial class MainWindow : Window {
 			Row("output", output, outputNote),
 			Row("dlssmodel", dlssModel, Desc(T("dlssmodel.desc"))),
 			Row("sharpen", sharpness, Desc(T("sharpen.desc"))),
+			Row("dynres", dynRes, Desc(T("dynres.desc"))),
+			Row("dynresfloor", dynResFloor, Desc(T("dynresfloor.desc"))),
 			Section("graphics.detail"),
 			Row("quality", quality, Desc(T("quality.desc"))),
 			Section("graphics.fg"),
@@ -992,6 +1010,8 @@ partial class MainWindow : Window {
 		var chosenUpscaler = Value(upscaler) as string ?? "";
 		if (!(S.Str("upscaler") == "dlss" && !context.FrameGenAvailable && chosenUpscaler.Length == 0)) S.Set("upscaler", chosenUpscaler);
 		S.Set("dlss_preset", Value(dlssModel) as string ?? "");
+		S.Set("dyn_res", Value(dynRes) as string ?? "");
+		S.Set("dyn_res_floor", Value(dynResFloor) as string ?? "0.75");
 		KeepSharpness();
 		S.Set("dlss_sharpness", dlssSharpness == "0" ? "" : dlssSharpness);
 		S.Set("fsr_sharpness", fsrSharpness == "0.6" ? "" : fsrSharpness);
