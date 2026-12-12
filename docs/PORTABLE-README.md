@@ -158,8 +158,10 @@ NVIDIA's Streamline runtime as for frame generation below: on a PC without an NV
 Intel, GeForce GTX) the launcher offers no DLSS. "AMD FSR (PS5 Pro path)" does the same with AMD's FSR 3 in place of
 DLSS, on any graphics card, AMD and Intel included: it is built into the emulator, nothing to download
 (`run.cmd -Upscaler fsr`; on an RTX 5090 at Boletaria's start 75.8 fps from 1080 to 4K, a picture close to DLSS's).
-The render heights show their mode as with DLSS (FSR's "Native AA" at the output's own size). The in-game
-"Cinematic" mode stays native 4K without DLSS or FSR.
+The render heights show their mode as with DLSS (FSR's "Native AA" at the output's own size).
+The in-game "Cinematic" mode takes the same path with DLSS or FSR 3 (its own higher detail: full-resolution reflections'
+lighting, denser tessellation) at the render height and at 60 fps instead of its 30 (`-Set KYTY_CINEMATIC_60=0`: the
+game's own Cinematic mode, native 4K at 30 fps without DLSS or FSR); it costs the graphics card more than "Performance".
 The game's own TAA sharpens its picture; DLSS in its place does not, so fine detail (armour, cloth) looks softer
 with it. "Sharpening" (Off, Low, Medium, High) sharpens the upscaler's picture with RCAS, the sharpening FSR 3 uses:
 Off by default with DLSS (`-Set KYTY_DLSS_SHARPNESS=0.6` on a `run.cmd` line, 0 to 1), Medium with FSR 3, its own
