@@ -33,6 +33,8 @@ sealed class Settings {
 		// (Graphics page: the DLSS model, a preset letter or the DLSS version's own choice; the file has seen the game output's
 		// Automatic.)
 		new object[] {"dlss_preset", ""}, new object[] {"output_auto", true},
+		// (Graphics page: dynamic resolution, "" off, "effects" or "full", and the lowest render size of "full".)
+		new object[] {"dyn_res", ""}, new object[] {"dyn_res_floor", "0.75"},
 		// (Graphics page: the upscaler's sharpening, KYTY_DLSS_SHARPNESS's value ("" none) and KYTY_FSR_SHARPNESS's ("" its
 		// 0.6).)
 		new object[] {"dlss_sharpness", ""}, new object[] {"fsr_sharpness", ""},
