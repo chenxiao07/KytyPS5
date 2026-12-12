@@ -188,6 +188,37 @@ const SharpenTarget* SharpenImage(GraphicContext& graphics, vk::Format format, v
 	return made.back().get();
 }
 
+// KYTY_DLSS_GAME_EXPOSURE: DLSS's exposure, a 1x1 R32 float image the game's float is copied into each frame (RunUpscale).
+struct ExposureTarget {
+	VulkanImage   image;
+	vk::ImageView view = nullptr;
+};
+const ExposureTarget* DlssExposureImage(GraphicContext& graphics) {
+	static const ExposureTarget* made = [&]() -> const ExposureTarget* {
+		static ExposureTarget target;
+		vk::ImageCreateInfo   create {};
+		create.imageType     = vk::ImageType::e2D;
+		create.extent        = vk::Extent3D {1, 1, 1};
+		create.mipLevels     = 1;
+		create.arrayLayers   = 1;
+		create.format        = vk::Format::eR32Sfloat;
+		create.tiling        = vk::ImageTiling::eOptimal;
+		create.initialLayout = vk::ImageLayout::eUndefined;
+		create.usage         = vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eTransferDst;
+		create.sharingMode   = vk::SharingMode::eExclusive;
+		create.samples       = vk::SampleCountFlagBits::e1;
+		if (!graphics.CreateImage(create, target.image)) return nullptr;
+		vk::ImageViewCreateInfo view {};
+		view.image            = target.image.image;
+		view.viewType         = vk::ImageViewType::e2D;
+		view.format           = create.format;
+		view.subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1};
+		if (graphics.device.createImageView(&view, nullptr, &target.view) != vk::Result::eSuccess) return nullptr;
+		return &target;
+	}();
+	return made;
+}
+
 // DLSS records into the command buffer itself (Streamline, NGX), so it runs where the renderer's own commands are
 // recorded, in their order: on the recording worker (KYTY_VULKAN_RECORDING) as a packet, else here.
 struct UpscaleRecord {
@@ -199,6 +230,9 @@ struct UpscaleRecord {
 	vk::Buffer              exposure_buffer = nullptr;    // the game's exposure: its float at exposure_index
 	vk::DeviceSize          exposure_base = 0, exposure_range = 0;
 	uint32_t                exposure_index = 0;
+	// KYTY_DLSS_GAME_EXPOSURE: inputs.exposure filled from exposure_buffer at exposure_copy_offset before DLSS (no
+	// buffer: 1).
+	vk::DeviceSize          exposure_copy_offset = 0;
 	struct Timing*          timing         = nullptr;     // (KYTY_SR_TIMING)
 	uint32_t                timing_entry   = 0;
 	GraphicContext*         graphics       = nullptr;     // FSR 3 (fsr-native.h) in place of DLSS
@@ -385,6 +419,57 @@ void ReadTiming(Timing& timing) {
 	}
 }
 
+// KYTY_DLSS_GAME_EXPOSURE: the game's exposure float copied into DLSS's 1x1 exposure image (no buffer: cleared to 1),
+// after the GPU's writes of it and the previous frame's DLSS read; left shader-read for DLSS.
+void FillDlssExposure(const UpscaleRecord& record, const vk::detail::DispatchLoaderDynamic& dispatch) {
+	const auto image = record.inputs.exposure.image;
+	if (!image) return;
+	const vk::ImageSubresourceRange range {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1};
+	vk::MemoryBarrier2 memory {};
+	memory.srcStageMask  = vk::PipelineStageFlagBits2::eAllCommands;
+	memory.srcAccessMask = vk::AccessFlagBits2::eMemoryWrite;
+	memory.dstStageMask  = vk::PipelineStageFlagBits2::eTransfer;
+	memory.dstAccessMask = vk::AccessFlagBits2::eTransferRead | vk::AccessFlagBits2::eTransferWrite;
+	vk::ImageMemoryBarrier2 to_transfer {};
+	to_transfer.srcStageMask        = vk::PipelineStageFlagBits2::eAllCommands;
+	to_transfer.srcAccessMask       = vk::AccessFlagBits2::eNone;
+	to_transfer.dstStageMask        = vk::PipelineStageFlagBits2::eTransfer;
+	to_transfer.dstAccessMask       = vk::AccessFlagBits2::eTransferWrite;
+	to_transfer.oldLayout           = vk::ImageLayout::eUndefined;
+	to_transfer.newLayout           = vk::ImageLayout::eTransferDstOptimal;
+	to_transfer.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+	to_transfer.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+	to_transfer.image               = image;
+	to_transfer.subresourceRange    = range;
+	vk::DependencyInfo before {};
+	before.memoryBarrierCount      = 1;
+	before.pMemoryBarriers         = &memory;
+	before.imageMemoryBarrierCount = 1;
+	before.pImageMemoryBarriers    = &to_transfer;
+	record.command.pipelineBarrier2(before, dispatch);
+	if (record.exposure_buffer && record.exposure_copy_offset != UINT64_MAX) {
+		vk::BufferImageCopy copy {};
+		copy.bufferOffset     = record.exposure_copy_offset;
+		copy.imageSubresource = {vk::ImageAspectFlagBits::eColor, 0, 0, 1};
+		copy.imageExtent      = vk::Extent3D {1, 1, 1};
+		record.command.copyBufferToImage(record.exposure_buffer, image, vk::ImageLayout::eTransferDstOptimal, 1, &copy, dispatch);
+	} else {
+		const vk::ClearColorValue one {std::array<float, 4> {1.0f, 0.0f, 0.0f, 0.0f}};
+		record.command.clearColorImage(image, vk::ImageLayout::eTransferDstOptimal, &one, 1, &range, dispatch);
+	}
+	vk::ImageMemoryBarrier2 to_read = to_transfer;
+	to_read.srcStageMask  = vk::PipelineStageFlagBits2::eTransfer;
+	to_read.srcAccessMask = vk::AccessFlagBits2::eTransferWrite;
+	to_read.dstStageMask  = vk::PipelineStageFlagBits2::eAllCommands;
+	to_read.dstAccessMask = vk::AccessFlagBits2::eShaderRead;
+	to_read.oldLayout     = vk::ImageLayout::eTransferDstOptimal;
+	to_read.newLayout     = record.inputs.exposure.layout;
+	vk::DependencyInfo after {};
+	after.imageMemoryBarrierCount = 1;
+	after.pImageMemoryBarriers    = &to_read;
+	record.command.pipelineBarrier2(after, dispatch);
+}
+
 void RunUpscale(const UpscaleRecord& record, const vk::detail::DispatchLoaderDynamic& dispatch) {
 	const auto stamp = [&](uint32_t index) {
 		if (record.timing == nullptr) return;
@@ -412,7 +497,7 @@ void RunUpscale(const UpscaleRecord& record, const vk::detail::DispatchLoaderDyn
 		record.command.pipelineBarrier2(dependency, dispatch);
 	}
 	const bool upscaled = record.fsr ? FsrNative::Upscale(*record.graphics, record.command, record.inputs)
-	                                 : FrameGen::Upscale(record.command, record.inputs, dispatch);
+	                                 : (FillDlssExposure(record, dispatch), FrameGen::Upscale(record.command, record.inputs, dispatch));
 #ifdef KYTY_LOCAL_VULKAN_RECORDING
 	LocalVulkanRecording::InvalidateReplayState(); // (what DLSS bound)
 #endif
@@ -625,6 +710,26 @@ void RenderExecutor::RunSuperResolution(CommandBuffer& buffer, const SuperResolu
 			view_info.mapping = {};
 			std::scoped_lock view_lock {cache.m_lock};
 			record.output_sampled = output.FindView(view_info);
+			record.exposure_copy_offset = offset;
+		}
+	}
+	// KYTY_DLSS_GAME_EXPOSURE: DLSS's exposure image (RunUpscale fills it with the game's float, or 1 without it).
+	if (dlss && FrameGen::DlssGameExposure()) {
+		if (const auto* target = DlssExposureImage(m_context.GetGraphics()); target != nullptr) {
+			inputs.exposure.image        = target->image.image;
+			inputs.exposure.view         = target->view;
+			inputs.exposure.layout       = vk::ImageLayout::eShaderReadOnlyOptimal;
+			inputs.exposure.format       = vk::Format::eR32Sfloat;
+			inputs.exposure.extent       = vk::Extent2D {1, 1};
+			inputs.exposure.usage        = target->image.usage;
+			inputs.exposure.image_format = vk::Format::eR32Sfloat;
+			// (A copy's buffer offset is a multiple of the texel's 4 bytes; else 1.)
+			if (record.exposure_copy_offset % sizeof(float) != 0) record.exposure_copy_offset = UINT64_MAX;
+		}
+		if (static std::atomic<bool> reported {false}; !reported.exchange(true, std::memory_order_relaxed)) {
+			std::printf("Super resolution: DLSS takes the game's exposure (KYTY_DLSS_GAME_EXPOSURE=1)%s\n",
+			            inputs.exposure.image ? (record.exposure_buffer ? "" : ": none given, 1") : ": no image, auto exposure off");
+			std::fflush(stdout);
 		}
 	}
 	// DLSS's sharpening: DLSS writes an image of its own, which the pass sharpens into the game's output.

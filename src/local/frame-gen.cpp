@@ -2448,6 +2448,18 @@ bool UpscalerReady() {
 	return g_upscale_ready;
 }
 
+bool DlssGameExposure() {
+#ifdef KYTY_FRAMEGEN_STREAMLINE
+	static const bool on = [] {
+		const char* value = std::getenv("KYTY_DLSS_GAME_EXPOSURE");
+		return value != nullptr && std::atoi(value) != 0;
+	}();
+	return on;
+#else
+	return false;
+#endif
+}
+
 bool PresentEveryFrame() {
 	static const char* forced = std::getenv("KYTY_PRESENT_EVERY_FRAME");
 	if (forced != nullptr && *forced != '\0') return std::strcmp(forced, "0") != 0;
@@ -2499,7 +2511,7 @@ bool Upscale(vk::CommandBuffer command, const UpscaleInputs& inputs, const vk::d
 		options.outputWidth     = inputs.output.extent.width;
 		options.outputHeight    = inputs.output.extent.height;
 		options.colorBuffersHDR = sl::Boolean::eTrue; // (the game's linear HDR scene, before its tone mapping)
-		options.useAutoExposure = sl::Boolean::eTrue;
+		options.useAutoExposure = DlssGameExposure() ? sl::Boolean::eFalse : sl::Boolean::eTrue;
 		// KYTY_DLSS_PRESET=<letter> (a test): that DLSS model for every mode instead of the mode's default.
 		if (const char* preset = std::getenv("KYTY_DLSS_PRESET"); preset != nullptr && *preset >= 'A' && *preset <= 'O') {
 			const auto value = static_cast<sl::DLSSPreset>(*preset - 'A' + 1);
@@ -2614,6 +2626,7 @@ bool Upscale(vk::CommandBuffer command, const UpscaleInputs& inputs, const vk::d
 	auto             motion   = resource(inputs.motion);
 	auto             output   = resource(inputs.output);
 	auto             reactive = resource(inputs.reactive);
+	auto             exposure = resource(inputs.exposure);
 	// (KYTY_SR_LOG: the first two evaluations' images and constants.)
 	static const bool describe = std::getenv("KYTY_SR_LOG") != nullptr;
 	if (static std::atomic<uint32_t> described {0}; describe && described.fetch_add(1, std::memory_order_relaxed) < 2) {
@@ -2641,6 +2654,9 @@ bool Upscale(vk::CommandBuffer command, const UpscaleInputs& inputs, const vk::d
 	    sl::ResourceTag(&motion, sl::kBufferTypeMotionVectors, sl::ResourceLifecycle::eValidUntilEvaluate, &render),
 	    sl::ResourceTag(inputs.reactive.image ? &reactive : nullptr, sl::kBufferTypeBiasCurrentColorHint,
 	                    sl::ResourceLifecycle::eValidUntilEvaluate, &render),
+	    // (KYTY_DLSS_GAME_EXPOSURE: the game's exposure, a 1x1 image; untagged, DLSS's auto exposure.)
+	    sl::ResourceTag(inputs.exposure.image ? &exposure : nullptr, sl::kBufferTypeExposure,
+	                    sl::ResourceLifecycle::eValidUntilEvaluate, nullptr),
 	};
 	auto* command_buffer = reinterpret_cast<sl::CommandBuffer*>(static_cast<VkCommandBuffer>(command));
 	if (const auto result = g_api.set_tag_for_frame(*token, viewport, tags, static_cast<uint32_t>(std::size(tags)), command_buffer);

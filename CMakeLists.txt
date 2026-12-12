@@ -993,6 +993,9 @@ if (WIN32)
 		             INCLUDE_DIRECTORIES "${KYTY_STREAMLINE_SDK}/include")
 		set_property(SOURCE "${KYTY_SOURCE_DIR}/local/frame-gen.cpp" APPEND PROPERTY
 		             COMPILE_DEFINITIONS KYTY_FRAMEGEN_STREAMLINE=1)
+	else()
+		message(WARNING "No Streamline headers in ${KYTY_STREAMLINE_SDK}/include: this build has no DLSS super resolution "
+		                "or frame generation (.github/workflows/build.yml's \"Streamline headers\" step puts them there)")
 	endif()
 	# AMD's FSR runtime (KYTY_FRAMEGEN_BACKEND=fsr, and KYTY_UPSCALER=fsr with FSR SDK 2's): AMD FSR SDK 2.4's API
 	# headers (Kits/FidelityFX/api, framegeneration and upscalers include folders, MIT) when unpacked under
