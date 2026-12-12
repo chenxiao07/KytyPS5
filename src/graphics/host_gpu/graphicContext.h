@@ -212,7 +212,8 @@ struct GraphicContext {
 	// its page file), with the images kept for reuse freed each time; true once it made it.
 	bool                   RetryAllocation(const char* what, uint64_t bytes, const std::function<bool()>& create);
 	// KYTY_SIMULATE_VRAM_MB: the video memory taken at start-up (left out of the budget and usage above).
-	// A budget under 12 GiB (CreateAllocator): less than the game's working set (Boletaria ~11 GB). Textures yield video
+	// A budget under 12 GiB (KYTY_VRAM_SMALL_REDUCED=1: 9 GiB with the large textures' largest level left out), less frame
+	// generation's and super resolution's reserve (CreateAllocator): less than the game's working set (Boletaria ~11 GB). Textures yield video
 	// memory to render targets and buffers (CreateImage); the pipeline warmup leaves its pipelines to first use.
 	bool                          small_video_memory = false;
 	// The default of the reduced texture levels (KYTY_TEXTURE_REDUCE, vma.cpp): a card of 12 GiB of video memory or
