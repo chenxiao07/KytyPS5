@@ -301,8 +301,11 @@ struct Upscaler {
 		for (const auto* image: {&inputs.color, &inputs.depth, &inputs.motion, &inputs.output}) {
 			if (image->base_level != 0 || image->base_layer != 0) return false;
 		}
-		if (context != nullptr && (render != inputs.color.extent || display != inputs.output.extent)) Destroy(graphics);
-		if (context == nullptr && !Create(graphics, inputs.color.extent, inputs.output.extent)) return false;
+		// (Made for the largest input, dynamic resolution's smaller parts of it the dispatches' render size: its history kept.)
+		const auto capacity = FrameGen::CapacityExtent(inputs);
+		if (context != nullptr && (render != capacity || display != inputs.output.extent)) Destroy(graphics);
+		if (context == nullptr && !Create(graphics, capacity, inputs.output.extent)) return false;
+		const auto render_part = FrameGen::RenderExtent(inputs);
 		static const float sharpness = [] {
 			const char* value = std::getenv("KYTY_FSR_SHARPNESS");
 			return value != nullptr ? std::clamp(std::strtof(value, nullptr), 0.0f, 1.0f) : 0.6f;
@@ -319,7 +322,7 @@ struct Upscaler {
 		// (Render pixels, as DLSS takes them; the game's vectors times their scale: render pixels to the previous position.)
 		dispatch.jitterOffset      = {inputs.jitter_x, inputs.jitter_y};
 		dispatch.motionVectorScale = {inputs.motion_scale_x, inputs.motion_scale_y};
-		dispatch.renderSize        = {render.width, render.height};
+		dispatch.renderSize        = {render_part.width, render_part.height};
 		dispatch.upscaleSize       = {display.width, display.height};
 		dispatch.enableSharpening  = sharpness > 0.0f;
 		dispatch.sharpness         = sharpness;

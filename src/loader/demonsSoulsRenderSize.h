@@ -170,5 +170,16 @@ inline double ParseAspect(std::string_view text) {
 	const double aspect = w / h;
 	return aspect > GameAspect + 0.01 && aspect <= WidestAspect + 0.01 ? aspect : 0.0;
 }
+
+// Where Install wrote the PS5 Pro path's render size (display mode 5, its 4K output): the setter's and constructor's
+// case's pair (width, height) and the size query's table entries, and that size; all 0 when it wrote none (the game's
+// 2688x1512 kept, the HD output). Dynamic resolution's control (loader/demonsSoulsDynRes.h) writes its sizes there.
+struct Written {
+	uint64_t pair   = 0;
+	uint64_t width  = 0;
+	uint64_t height = 0;
+	Size     size {};
+};
+[[nodiscard]] Written TrinityWritten();
 } // namespace DemonsSoulsRenderSize
 } // namespace Loader

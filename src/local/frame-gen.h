@@ -250,7 +250,25 @@ struct UpscaleInputs {
 	bool         reset = false;                           // no history (a cut, a level load)
 	std::array<float, 16> view_to_clip {};                // row vectors (p' = p * M)
 	float        near_plane = 0.1f, far_plane = 3000.0f;
+	// Dynamic resolution (local/dyn-res.h): the upscalers are made for `capacity` (at least color's extent) and kept
+	// while the scene covers a smaller top-left `render` part of color, depth, motion and reactive, so their history
+	// survives the changes; `least` the smallest such part to expect (DLSS's mode). Width 0: color's extent.
+	vk::Extent2D render {}, capacity {}, least {};
 };
+// The part of the inputs the scene covers, what the upscalers are made for, and the smallest part expected.
+[[nodiscard]] inline vk::Extent2D RenderExtent(const UpscaleInputs& inputs) {
+	if (inputs.render.width == 0 || inputs.render.height == 0) return inputs.color.extent;
+	return {std::min(inputs.render.width, inputs.color.extent.width), std::min(inputs.render.height, inputs.color.extent.height)};
+}
+[[nodiscard]] inline vk::Extent2D CapacityExtent(const UpscaleInputs& inputs) {
+	return {std::max(inputs.capacity.width, inputs.color.extent.width),
+	        std::max(inputs.capacity.height, inputs.color.extent.height)};
+}
+[[nodiscard]] inline vk::Extent2D LeastExtent(const UpscaleInputs& inputs) {
+	if (inputs.least.width == 0 || inputs.least.height == 0) return CapacityExtent(inputs);
+	const auto capacity = CapacityExtent(inputs);
+	return {std::min(inputs.least.width, capacity.width), std::min(inputs.least.height, capacity.height)};
+}
 // Windows, AMD's FSR SDK 2 runtime next to the emulator (amd_fidelityfx_loader_vk.dll and its effect DLLs, frame-gen.cpp
 // FsrLoadRuntime): records AMD's upscaling of `inputs` into `command`, as fsr-native.h's Upscale takes them: FSR 4 on
 // the Radeon cards AMD lists for it (RX 7000 and 9000; from FSR 4.1.2 RX 6000 too), FSR 3.1 on the others. False without
