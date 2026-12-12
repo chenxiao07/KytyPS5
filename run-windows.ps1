@@ -36,6 +36,10 @@
 #   .\run-windows.ps1 -LowLatency            one frame queued instead of about two: what you press shows sooner (at
 #                                            60 Hz 15-23 ms from the game's frame to the screen instead of ~30); a late
 #                                            frame is no longer covered by a queued one (KYTY_LOW_LATENCY)
+#   .\run-windows.ps1 -Upscaler dlss -DynRes  dynamic resolution (KYTY_DYN_RES; with an upscaler): when the GPU holds
+#                                            the frame rate under its target, effects are lowered first, then
+#                                            resolution (Demon's Souls: its reflections' IBL buffer; the render size
+#                                            only with KYTY_DYN_RES_COARSE=1, untested); DYNRES.md
 #   .\run-windows.ps1 -RenderHeight 1080     Demon's Souls renders its 3D at 1920x1080 instead of 2560x1440
 #                                            (720-1440; its 4K output and UI stay): faster where the GPU limits
 #   .\run-windows.ps1 -HdOutput              Demon's Souls' own 1080p mode (a PS5's on a 1080p TV): its post-processing
@@ -89,6 +93,7 @@ param(
 	[int]$Vblank = 0,
 	[switch]$Fps120,
 	[switch]$LowLatency,
+	[switch]$DynRes,
 	[switch]$KeyboardMouseControls,
 	[string]$KeyboardMouseBindings = '',
 	[int]$RenderHeight = 0,
@@ -385,6 +390,8 @@ if ($Threads -gt 0) { $environment['KYTY_SHADER_WARMUP_THREADS'] = "$Threads" }
 if ($AspectFit) { $environment['KYTY_PRESENT_ASPECT'] = 'fit' }
 # -LowLatency: src/graphics/presentation/videoOut.cpp's FlipQueue (fc1e9cf4).
 if ($LowLatency) { $environment['KYTY_LOW_LATENCY'] = '1' }
+# -DynRes: src/local/dyn-res.h (effects first: KYTY_DYN_RES_FX, src/loader/demonsSoulsDynRes.h).
+if ($DynRes) { $environment['KYTY_DYN_RES'] = '1' }
 if ($FrameGen -gt 0) { $environment['KYTY_FRAMEGEN'] = "$FrameGen" }
 # -Upscaler dlss|fsr: src/loader/demonsSoulsSuperResolution.h (fsr: src/local/fsr-native.h).
 if ($Upscaler) { $environment['KYTY_UPSCALER'] = $Upscaler }

@@ -10,6 +10,11 @@
 // options menu; each step costs a re-creation of the targets (a hitch) and the upscaler keeps its history (made for the
 // largest size, frame-gen.h UpscaleInputs::capacity). Sizes stay at most Install's (FitsRenderTargets holds) and at
 // least DemonsSoulsRenderSize::LeastRenderHeight.
+// Effects first (KYTY_DYN_RES=1, KYTY_DYN_RES_FX not 0; without KYTY_DYN_RES_COARSE too): the same per-frame hook
+// writes the governor's effect stage into r_iblResolution (the render settings' +0x76c, 01.007.000's pointer at
+// eboot+0x26d22f0): the configured value (the performance mode's HalfResX), then HalfResXAndY (Full first where
+// configured). All of its targets are made at start-up and every reader picks the target and its UV factors from the
+// value each frame (eboot+0x9d2b90, 0x9d66d0, 0x9d2e40, 0x9d5e90), so a stage re-creates nothing.
 namespace Loader {
 struct Program;
 namespace DemonsSoulsDynRes {
