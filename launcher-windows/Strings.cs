@@ -136,6 +136,10 @@ static class Strings {
 		{"sharpen", "Sharpening"}, {"sharpen.off", "Off"}, {"sharpen.low", "Low"}, {"sharpen.medium", "Medium"}, {"sharpen.high", "High"},
 		{"sharpen.desc", "With DLSS or FSR 3: sharpens the upscaler's picture (RCAS). DLSS is Off by default: the game's own TAA sharpens its image, DLSS doesn't, so fine detail looks softer. FSR 3 is Medium by default, its own sharpening. Each upscaler keeps its own setting. Higher levels can show halos on edges."},
 		{"dlssmodel.desc", "With DLSS: Automatic leaves the model to the DLSS version. Transformer is the newer, sharper model; CNN the older one, lighter on RTX 20 and 30 cards, where the transformer model costs more. M and L are DLSS 4.5's second transformer models (its defaults for Performance and Ultra Performance; L sharper, M faster), with a DLSS 4.5 runtime."},
+		{"dynres", "Dynamic resolution"}, {"dynres.off", "Off"}, {"dynres.effects", "Effects only"}, {"dynres.full", "Effects, then resolution (experimental)"},
+		{"dynres.desc", "With DLSS or FSR 3: when the graphics card can't hold the frame rate, the effects are lowered first (the reflections' resolution), then, with \"Effects, then resolution\", the render resolution in 1/8 steps; they come back when there is headroom (the resolution first, the effects last). Each resolution step re-creates the 3D's buffers: a short hitch. [dynres] lines in the log."},
+		{"dynresfloor", "Lowest resolution"},
+		{"dynresfloor.desc", "With \"Effects, then resolution\": how far the render resolution may go down, per side, of the resolution chosen above."},
 		{"dlss.dlaa", "DLAA"}, {"dlss.ultraquality", "Ultra Quality"}, {"dlss.quality", "Quality"}, {"dlss.balanced", "Balanced"}, {"dlss.performance", "Performance"}, {"dlss.ultra", "Ultra Performance"},
 		{"quality", "Graphics preset"}, {"quality.standard", "Standard (PS5)"}, {"quality.low", "Low"}, {"quality.lowest", "Lowest"},
 		{"quality.desc", "Standard: the PS5's picture (below 12 GB of video memory large textures leave out their largest level). Low: shorter sun shadows, simpler distant detail, textures half the size per side. Lowest: shorter still, no ambient or torch shadows, no decals (blood, scorch marks), textures a quarter the size. For PCs whose processor or graphics card limits the frame rate."},
@@ -681,6 +685,10 @@ static class Strings {
 		{"cheats.verifyFailed", "Запись не удалось проверить; резервная копия возвращена на место."},
 		{"error.title", "Лаунчер KytyPS5"},
 		{"error.start", "Не удалось запустить:\n{0}"},
+		{"dynres", "Динамическое разрешение"}, {"dynres.off", "Выкл."}, {"dynres.effects", "Только эффекты"}, {"dynres.full", "Сначала эффекты, затем разрешение (экспериментально)"},
+		{"dynres.desc", "С DLSS или FSR 3: когда видеокарта не держит частоту кадров, сначала снижаются эффекты (разрешение отражений), затем, с \"Сначала эффекты, затем разрешение\", разрешение рендера шагами по 1/8; при запасе они возвращаются (сначала разрешение, эффекты последними). Каждый шаг разрешения пересоздаёт буферы 3D: короткая заминка. Строки [dynres] в журнале."},
+		{"dynresfloor", "Минимальное разрешение"},
+		{"dynresfloor.desc", "С \"Сначала эффекты, затем разрешение\": насколько может снизиться разрешение рендера по каждой стороне от выбранного выше."},
 	};
 }
 

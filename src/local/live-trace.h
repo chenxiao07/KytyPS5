@@ -77,6 +77,10 @@ inline void*                g_timestamp_pool = nullptr; // VkQueryPool
 inline double               g_timestamp_period = 1.0;  // ns per tick
 inline std::atomic<uint32_t> g_timestamp_next {0};
 inline std::atomic<uint32_t> g_tick_slot[TimestampSlots]; // tick % TimestampSlots -> slot + 1
+// The same timestamps without tracing, for dynamic resolution (dyn-res.h): each command buffer's GPU span (ns) is
+// handed to g_gpu_span on the monitor thread.
+inline std::atomic_bool g_gpu_time {false};
+inline void (*g_gpu_span)(uint64_t begin_ns, uint64_t end_ns) = nullptr;
 
 // Per-draw/dispatch GPU timestamps while tracing (`trace` with marks): a timestamp after each
 // recorded draw or dispatch, tagged with the recording thread's current tag.

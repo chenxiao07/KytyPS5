@@ -194,7 +194,9 @@ void CommandBuffer::Begin(bool placeholder) {
 	// The recording worker owns this pool's buffers while it replays them; begin there too.
 	{
 		const VkCommandBuffer raw = buffer;
-		m_timestamp_slot          = LiveTrace::g_on.load(std::memory_order_relaxed) && LiveTrace::g_timestamp_pool
+		m_timestamp_slot          = (LiveTrace::g_on.load(std::memory_order_relaxed) ||
+		                              LiveTrace::g_gpu_time.load(std::memory_order_relaxed)) &&
+		                                     LiveTrace::g_timestamp_pool
 		                                ? LiveTrace::g_timestamp_next.fetch_add(1) % LiveTrace::TimestampSlots
 		                                : UINT32_MAX;
 		const LocalVulkanRecording::Segment segments[] {{&raw, sizeof(raw)}, {&m_timestamp_slot, sizeof(m_timestamp_slot)}};

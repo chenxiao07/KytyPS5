@@ -312,6 +312,9 @@ int32_t Evaluate(VkCommandBuffer command, const KytyDlssEvaluate* evaluate) {
 	parameters.pInDepth               = &depth;
 	parameters.pInMotionVectors       = &motion;
 	parameters.InRenderSubrectDimensions = {state.feature_desc.input_width, state.feature_desc.input_height};
+	if (evaluate->render_width != 0 && evaluate->render_height != 0)
+		parameters.InRenderSubrectDimensions = {std::min(evaluate->render_width, state.feature_desc.input_width),
+		                                        std::min(evaluate->render_height, state.feature_desc.input_height)};
 	parameters.InJitterOffsetX        = evaluate->jitter_x;
 	parameters.InJitterOffsetY        = evaluate->jitter_y;
 	parameters.InReset                = evaluate->reset;

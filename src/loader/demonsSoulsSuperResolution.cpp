@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <optional>
 #include <string_view>
 
 namespace Loader::DemonsSoulsSuperResolution {
@@ -35,9 +36,16 @@ bool HdOutput() {
 }
 
 bool SetLeastHeight(Program* program, uint32_t height) {
-	const auto site = program != nullptr ? GuestCode::FindUnique(*program, GuestCode::Pattern(EnabledCheck)) : std::nullopt;
+	// (The check's padding holds the height once set: a later call - dynamic resolution's least height - writes there
+	// again.)
+	static std::optional<uint64_t> patched;
+	const auto site = patched ? patched
+	                  : program != nullptr ? GuestCode::FindUnique(*program, GuestCode::Pattern(EnabledCheck))
+	                                       : std::nullopt;
 	if (!site) return false;
-	// Installation occurs before module initializers or guest threads run; program memory is writable to the host.
+	patched = site;
+	// Installation occurs before module initializers or guest threads run (a later call too: before the guest's
+	// threads); program memory is writable to the host.
 	const float value        = static_cast<float>(height);
 	const auto  displacement = static_cast<int32_t>(EnabledPadding - EnabledCompareNext);
 	std::memcpy(reinterpret_cast<void*>(*site + EnabledPadding), &value, sizeof(value));

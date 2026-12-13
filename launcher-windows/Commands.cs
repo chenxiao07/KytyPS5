@@ -175,6 +175,16 @@ sealed class Commands {
 		// The DLSS model chosen on the Graphics page (a preset letter; none: the DLSS version's own choice).
 		var preset = S.Str("dlss_preset");
 		if (dlss && preset.Length == 1 && preset[0] >= 'A' && preset[0] <= 'O') sets.Add("KYTY_DLSS_PRESET=" + preset);
+		// Dynamic resolution chosen there (DLSS or FSR 3 only): the effects first, then with "full" the render size.
+		var dynRes = S.Str("dyn_res");
+		if ((dlss || FsrUpscaler) && (dynRes == "effects" || dynRes == "full")) {
+			sets.Add("KYTY_DYN_RES=1");
+			if (dynRes == "full") {
+				sets.Add("KYTY_DYN_RES_COARSE=1");
+				var floor = S.Str("dyn_res_floor");
+				if (floor == "0.625" || floor == "0.5") sets.Add("KYTY_DYN_RES_FLOOR=" + floor);
+			}
+		}
 		// The sharpening chosen there: DLSS's (KYTY_DLSS_SHARPNESS, 0-1; none: not sharpened), FSR 3's (KYTY_FSR_SHARPNESS;
 		// none: its 0.6).
 		var sharpness = S.Str("dlss_sharpness");

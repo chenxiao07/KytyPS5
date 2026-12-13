@@ -257,9 +257,12 @@ struct Upscaler {
 		    FFX_FSR3UPSCALER_ENABLE_HIGH_DYNAMIC_RANGE | FFX_FSR3UPSCALER_ENABLE_DEPTH_INVERTED |
 		    (infinite ? FFX_FSR3UPSCALER_ENABLE_DEPTH_INFINITE : 0u) |
 		    (exposure_switch.load(std::memory_order_relaxed) != 0 ? FFX_FSR3UPSCALER_ENABLE_AUTO_EXPOSURE : 0u);
-		if (created && (render != inputs.color.extent || display != inputs.output.extent || flags != context_flags))
+		// (Made for the largest input, dynamic resolution's smaller parts of it the dispatches' render size: its history kept.)
+		const auto capacity = FrameGen::CapacityExtent(inputs);
+		if (created && (render != capacity || display != inputs.output.extent || flags != context_flags))
 			Destroy(graphics);
-		if (!created && !Create(graphics, inputs.color.extent, inputs.output.extent, context_flags)) return false;
+		if (!created && !Create(graphics, capacity, inputs.output.extent, context_flags)) return false;
+		const auto render_part = FrameGen::RenderExtent(inputs);
 		if (static int reports = 0; reports++ < 2) {
 			Report("Super resolution: FSR 3 inputs: color %s %ux%u, depth %s, motion %s, output %s %ux%u; jitter %g %g, "
 			       "motion scale %g %g, near %g far %g, projection y %g, reset %d\n",
@@ -305,7 +308,7 @@ struct Upscaler {
 		const auto   mv_mode        = mv_mode_switch.load(std::memory_order_relaxed);
 		const float  mv_factor      = mv_mode == 1 ? -1.0f : mv_mode == 2 ? 0.0f : mv_mode == 3 ? 0.5f : 1.0f;
 		dispatch.motionVectorScale  = {mv_factor * inputs.motion_scale_x, mv_factor * inputs.motion_scale_y};
-		dispatch.renderSize        = {render.width, render.height};
+		dispatch.renderSize        = {render_part.width, render_part.height};
 		dispatch.upscaleSize       = {display.width, display.height};
 		dispatch.enableSharpening  = sharpen > 0.0f;
 		dispatch.sharpness         = sharpen;
