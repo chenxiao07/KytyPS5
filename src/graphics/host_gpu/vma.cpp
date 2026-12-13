@@ -151,18 +151,36 @@ bool GraphicContext::CreateAllocator() {
 	// budget short of 12 GiB after them counts as small (a 16 GB card whose budget other programs had cut to 12.2 GiB ran
 	// out with FSR; issue #215: a 16 GB RTX 5080 with DLSS-G and DLSS ran out with the texture pools kept).
 	const uint64_t reserved = Libs::Graphics::FrameGen::VideoMemoryReserve();
-	small_video_memory      = GetTotalMemoryBudget() < (uint64_t {12} << 30u) + reserved;
 	uint64_t video_memory   = 0; // (the largest device-local heap, less a simulation's ballast)
 	for (uint32_t i = 0; i < physical_device_memory_properties.memoryHeapCount; i++)
 		if (physical_device_memory_properties.memoryHeaps[i].flags & vk::MemoryHeapFlagBits::eDeviceLocal)
 			video_memory = std::max<uint64_t>(video_memory, physical_device_memory_properties.memoryHeaps[i].size);
 	reduce_texture_levels = video_memory - std::min(video_memory, simulation_ballast_bytes) <= (uint64_t {12} << 30u);
-	if (reserved != 0) {
+	// The game's working set (~11 GB at 1-1 with whole textures) against the budget left after frame generation and
+	// super resolution. With the large textures' largest level left out (KYTY_TEXTURE_REDUCE, the default on a card of
+	// 12 GiB or less) their 3.7 GiB at 1-1 take 0.9: the working set is ~2.8 GiB less, so such a card counts as short of
+	// video memory under 9 GiB of budget instead of 12 (KYTY_VRAM_SMALL_REDUCED=1). A 12 GB card (budget ~10.1 GiB after
+	// GetTotalMemoryBudget's headroom) with DLSS's 512 MiB then keeps its texture pools (no 150-460 ms re-creations when
+	// the game samples a retired one again), keeps its textures in video memory, warms up all of its compute pipelines;
+	// the collector still collects above the live budget. An 8-10 GB card stays short. Off by default: kept pools are
+	// allocations of up to 1.1 GB, and one the card could not take landed in system memory (issue #215's 1.25 s frames);
+	// the margin left on a 12 GB card is unmeasured. The old rule (12 GiB whatever the textures) counts every 12 GB card
+	// short whatever its reserve. KYTY_VRAM_SMALL=1|0 forces either way.
+	uint32_t TextureReduceLevels(bool reduce_texture_levels); // descriptors.cpp
+	const char* small_env      = std::getenv("KYTY_VRAM_SMALL");
+	const char* reduced_env    = std::getenv("KYTY_VRAM_SMALL_REDUCED");
+	const bool  reduced_counts = reduced_env != nullptr && std::strcmp(reduced_env, "1") == 0;
+	const bool  reduced        = reduced_counts && TextureReduceLevels(reduce_texture_levels) != 0;
+	const uint64_t working_set = (reduced ? uint64_t {9} : uint64_t {12}) << 30u;
+	small_video_memory         = small_env != nullptr && *small_env != '\0' ? std::strcmp(small_env, "0") != 0
+	                                                                         : GetTotalMemoryBudget() < working_set + reserved;
+	if (reserved != 0 || reduced || small_env != nullptr) {
 		std::printf("Video memory: %" PRIu64 " MiB of budget, %" PRIu64 " MiB of it left to frame generation and super "
-		            "resolution: %s\n",
-		            GetTotalMemoryBudget() >> 20u, reserved >> 20u,
+		            "resolution, the game's working set ~%" PRIu64 " GiB%s: %s\n",
+		            GetTotalMemoryBudget() >> 20u, reserved >> 20u, working_set >> 30u,
+		            reduced ? " (large textures without their largest level)" : "",
 		            small_video_memory ? "the game's use sized as on a card short of video memory (texture pools retire)"
-		                               : "room enough for the game's");
+		                               : "room enough for the game's (texture pools kept)");
 	}
 	// The game buffers' pool (graphicContext.h): VMA's device-local type for them, VMA's block sizes (dedicated memory
 	// for big ones, as in the default pools).
