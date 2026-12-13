@@ -71,7 +71,18 @@ const std::string& ExtraLines() {
 	return lines;
 }
 
-enum class Kind { None, Args, PerfConfig };
+enum class Kind { None, Args, PerfConfig, HighConfig };
+
+// The Cinematic mode (the game's options; RenderConfig_PS5_High.txt, display mode 4 at TargetFramesPerSecond 30) with
+// the upscaler: display mode 5 and 60 fps, the rest of its config (full-resolution IBL, denser tessellation) kept. The
+// game loads one config per mode (eboot+0x3d6ff: High, Perf, CharacterCreator, LowEnergy, Trinity) and its target rate
+// goes to the video settings' frame rate setter (eboot+0xb2618b -> 0x90b3a0), which sets both the flip rate and the
+// game's least time step (eboot+0xb280fe): at 60 the Cinematic mode times its game as the performance mode does.
+// Without it the Cinematic mode is native 4K with the game's TAA at 30 fps, no DLSS. KYTY_CINEMATIC_60=0: as the game.
+bool Cinematic60() {
+	const char* value = std::getenv("KYTY_CINEMATIC_60");
+	return value == nullptr || value[0] != '0';
+}
 
 // The engine opens them as "$/packagecmdlineargs.txt" and "$/misc/renderconfig_ps5_perf.txt" (lower case): the
 // names are compared without case.
@@ -80,6 +91,7 @@ Kind KindOf(const std::filesystem::path& real) {
 	for (auto& c: name) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
 	if (name == "packagecmdlineargs.txt" && !ExtraLines().empty()) return Kind::Args;
 	if (name == "renderconfig_ps5_perf.txt" && DemonsSoulsSuperResolution::Active()) return Kind::PerfConfig;
+	if (name == "renderconfig_ps5_high.txt" && DemonsSoulsSuperResolution::Active() && Cinematic60()) return Kind::HighConfig;
 	return Kind::None;
 }
 
@@ -95,20 +107,27 @@ std::string Contents(const std::filesystem::path& real, Kind kind) {
 	if (!text.empty() && text.back() != '\n') text += '\n';
 	if (kind == Kind::Args) return text + ExtraLines();
 	// The performance mode's display mode: 5 (the PS5 Pro's: 2688x1512 and super resolution), the rest of it kept.
+	// (The Cinematic mode's: its target rate 60 too.)
+	const bool  high     = kind == Kind::HighConfig;
 	std::string out;
-	bool        replaced = false;
+	bool        replaced = false, rate = false;
 	for (size_t at = 0; at < text.size();) {
 		const auto end  = text.find('\n', at);
 		const auto line = text.substr(at, end - at + 1);
 		if (line.find("r_Wants4K") != std::string::npos) {
 			out += "+r_Wants4K = WantsTrinity\n";
 			replaced = true;
+		} else if (high && line.find("TargetFramesPerSecond") != std::string::npos) {
+			out += "+TargetFramesPerSecond = 60\n";
+			rate = true;
 		} else {
 			out += line;
 		}
 		at = end + 1;
 	}
-	return replaced ? out : out + "+r_Wants4K = WantsTrinity\n";
+	if (!replaced) out += "+r_Wants4K = WantsTrinity\n";
+	if (high && !rate) out += "+TargetFramesPerSecond = 60\n";
+	return out;
 }
 
 } // namespace
@@ -121,7 +140,9 @@ std::filesystem::path RedirectRead(const std::filesystem::path& real) {
 	// The copy goes next to the temporary files; one that cannot be written leaves the file as it is.
 	std::error_code error;
 	const auto      copy = std::filesystem::temp_directory_path(error) /
-	                  (kind == Kind::Args ? "kyty-PackageCmdLineArgs.txt" : "kyty-RenderConfig_PS5_Perf.txt");
+	                  (kind == Kind::Args         ? "kyty-PackageCmdLineArgs.txt"
+	                   : kind == Kind::HighConfig ? "kyty-RenderConfig_PS5_High.txt"
+	                                              : "kyty-RenderConfig_PS5_Perf.txt");
 	if (error) return {};
 	const auto    text = Contents(real, kind);
 	std::ofstream out(copy, std::ios::binary | std::ios::trunc);
@@ -130,6 +151,10 @@ std::filesystem::path RedirectRead(const std::filesystem::path& real) {
 	if (!out) return {};
 	if (kind == Kind::Args) {
 		std::printf("Game args: %s read with\n%s", real.string().c_str(), ExtraLines().c_str());
+	} else if (kind == Kind::HighConfig) {
+		std::printf("Game args: %s read with r_Wants4K = WantsTrinity, TargetFramesPerSecond = 60 (the Cinematic mode "
+		            "through the upscaler at 60 fps; KYTY_CINEMATIC_60=0: the game's own)\n",
+		            real.string().c_str());
 	} else {
 		std::printf("Game args: %s read with r_Wants4K = WantsTrinity\n", real.string().c_str());
 	}
