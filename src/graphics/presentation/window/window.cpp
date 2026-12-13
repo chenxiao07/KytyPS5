@@ -741,6 +741,7 @@ void WindowContext::ProcessEvent(double time_s) {
 			mb.motion_y          = 0;
 			mb.timestamp_seconds = time_s;
 
+			if (mb.down && !mb.touch) HostInputMouseActivity(0, 0, true);
 			GameEventMouse(mb);
 
 			break;
@@ -798,6 +799,7 @@ void WindowContext::ProcessEvent(double time_s) {
 			mb.motion_y          = event->motion.yrel;
 			mb.timestamp_seconds = time_s;
 
+			if (!mb.touch) HostInputMouseActivity(mb.motion_x, mb.motion_y, false);
 			GameEventMouse(mb);
 
 			break;
@@ -842,6 +844,8 @@ void WindowContext::ProcessEvent(double time_s) {
 			c.released          = false;
 			c.timestamp_seconds = time_s;
 
+			// (Half a stick's or trigger's travel: a resting stick's drift does not count as the pad in use.)
+			if (std::abs(static_cast<int>(c.axis_value)) > SDL_JOYSTICK_AXIS_MAX / 2) HostInputPadActivity();
 			GameEventController(c);
 
 			break;
@@ -866,6 +870,7 @@ void WindowContext::ProcessEvent(double time_s) {
 			c.timestamp_seconds = time_s;
 			c.queued_ms         = c.down ? SDL_GetTicks() - event->cbutton.timestamp : 0;
 
+			if (c.down) HostInputPadActivity();
 			GameEventController(c);
 
 			break;
@@ -981,6 +986,7 @@ void WindowContext::Run() {
 			timer.Resume();
 		}
 
+		HostInputSuspendMouse(GetSystemOverlayVisualState().active);
 		if (!HostInputWaitEvent(&loop.event)) {
 			continue;
 		}

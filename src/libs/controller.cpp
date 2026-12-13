@@ -141,6 +141,7 @@ private:
 	void ReportDroppedStates();
 	void NotePress(uint32_t queued_ms);
 	void NoteRead();
+	void ReadRightStickSource();
 
 	Common::Mutex    m_mutex;
 	std::vector<int> m_connected_ids;
@@ -171,6 +172,8 @@ private:
 };
 
 static GameController* g_controller = nullptr;
+
+static std::atomic<RightStickSource> g_right_stick_source {nullptr};
 
 // SetScriptedInput's values; `until` (steady clock ns, 0: none) is written last.
 struct ScriptedInput {
@@ -736,8 +739,23 @@ void GameController::ReadState(ControllerState* state, bool* flag, int* count) {
 
 	*flag  = m_connected;
 	*count = m_connected_count;
+	ReadRightStickSource();
 	*state = m_state;
 	NoteRead();
+}
+
+// The right stick from its source at the read (SetRightStickSource), as the newest state. Caller holds m_mutex.
+void GameController::ReadRightStickSource() {
+	const auto source = g_right_stick_source.load(std::memory_order_acquire);
+	int        x      = 128;
+	int        y      = 128;
+	if (source == nullptr || !m_connected || !source(&x, &y)) return;
+	auto& axes = m_state.axes;
+	if (axes[static_cast<int>(Axis::RightX)] == x && axes[static_cast<int>(Axis::RightY)] == y) return;
+	m_state.time                         = LibKernel::KernelGetProcessTime();
+	axes[static_cast<int>(Axis::RightX)] = x;
+	axes[static_cast<int>(Axis::RightY)] = y;
+	AddState();
 }
 
 int GameController::ReadStates(ControllerState* states, int states_num, bool* flag, int* count) {
@@ -750,6 +768,7 @@ int GameController::ReadStates(ControllerState* states, int states_num, bool* fl
 
 	*flag  = m_connected;
 	*count = m_connected_count;
+	ReadRightStickSource();
 
 	int ret_num = 0;
 
@@ -795,6 +814,10 @@ void SetRightStick(int id, int x, int y) {
 
 void SetTouchPad(int id, int finger, bool down, float x, float y) {
 	g_controller->TouchPad(id, finger, down, x, y);
+}
+
+void SetRightStickSource(RightStickSource source) {
+	g_right_stick_source.store(source, std::memory_order_release);
 }
 
 void SetScriptedInput(int left_x, int left_y, int right_x, int right_y, uint32_t buttons, double seconds) {

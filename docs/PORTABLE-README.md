@@ -401,7 +401,22 @@ In the Windows launcher's editor, hold one input and press another to bind the t
 second pressed while the first is held), shown as `Left Alt+Mouse:Left`.
 The editor refuses an input held for a combo that is also bound on its own (a hand-written
 `--keymap` line may do that; see below), and two actions with the same two inputs, in either order.
-Press **F7** to capture/release the mouse for camera control. Disabling the option restores
+Press **F7** to capture/release the mouse for camera control. When the bindings map a mouse button or the wheel,
+moving the mouse (or clicking) over the focused game window captures it by itself; using the pad (a button, or a
+stick or trigger past half way) releases a mouse captured that way, and the mouse's use captures it again. F7
+releases it for good (until F7 again). A system dialog (keyboard, save, error) releases the mouse while it shows.
+`-Set KYTY_MOUSE_AUTO=0` leaves the capture to F7 alone; `KYTY_MOUSE_AUTO=1` captures by use even without mouse
+bindings. The captured mouse is read as raw input, without the system's pointer speed or acceleration
+(`-Set KYTY_MOUSE_RAW=0` leaves SDL's mouse hints as the environment sets them). The click that captures the mouse
+does not reach the game (`-Set KYTY_MOUSE_SWALLOW_CLICK=0`: it does). The mouse turns the camera at each of the
+game's pad reads: each frame the game gets that frame's motion, and motion past full stick deflection carries over to
+the next frames, so a fast flick turns as far as the mouse moved (`-Set KYTY_MOUSE_READ_SYNC=0`: the stick set every
+33 ms as before). In Demon's Souls (the supported build) the mouse turns the free camera directly, as in the PC
+Souls games: its counts become yaw and pitch radians added where the game adds the right stick's turn, inside the
+game's pitch limits, with no stick speed curve or acceleration (`-Set KYTY_MOUSE_DIRECT=0`: the mouse drives the
+right stick; `KYTY_MOUSE_DIRECT_SCALE=<x>` multiplies its speed, on top of the mouse sensitivity). While locked on
+(the middle button), and in camera modes other than the free camera, the mouse drives the right stick, so moving it
+switches the lock-on target. Disabling the option restores
 backed-up original icons on the next Play and stops applying these bindings; `launch.json`
 is not rewritten. The keyboard labels remain visible when using a controller.
 Other game versions and ZArchive files are not supported by this option. See the
@@ -427,7 +442,7 @@ Default keyboard layout:
 | Arrow keys | D-pad |
 | Enter | OPTIONS |
 | Backspace / Tab | Left / right half of the touch pad |
-| F7 | Camera with the mouse (press again to release the mouse) |
+| F7 | Camera with the mouse (press again to release the mouse; with mouse bindings, moving the mouse captures it too) |
 | Space, Pause | **Pause / resume the emulation** (careful not to hit Space by accident; once your own keys give Space to the game, only Pause) |
 | F8 | The emulator's overlay: Off, Frame rate, Detailed (the launcher's "Overlay" is where it starts) |
 | F11, Alt+Enter | Toggle full screen |
