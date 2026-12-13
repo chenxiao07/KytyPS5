@@ -12,6 +12,7 @@
 #include "common/emulatorConfig.h"
 #include "common/logging/log.h"
 #include "libs/controller.h"
+#include "loader/demonsSoulsMouseCamera.h"
 
 #include <algorithm>
 #include <array>
@@ -776,7 +777,10 @@ void HostInputToggleMouseToJoystick() {
 }
 
 void HostInputMouseActivity(int delta_x, int delta_y, bool button) {
-	if (g_mouse.enabled && !g_mouse.suspended && !button && MouseReadSync()) {
+	if (g_mouse.enabled && !g_mouse.suspended && !button &&
+	    Loader::DemonsSoulsMouseCamera::AddMotion(delta_x, delta_y, GetInputMap().MouseSensitivity())) {
+		// The direct mouse camera took it; the stick stays centred.
+	} else if (g_mouse.enabled && !g_mouse.suspended && !button && MouseReadSync()) {
 		g_read_dx.fetch_add(delta_x, std::memory_order_acq_rel);
 		g_read_dy.fetch_add(delta_y, std::memory_order_acq_rel);
 	}
@@ -837,7 +841,7 @@ int PollMouse(uint64_t now_ms) {
 	int delta_x = 0;
 	int delta_y = 0;
 	SDL_GetRelativeMouseState(&delta_x, &delta_y);
-	if (delta_x == 0 && delta_y == 0) {
+	if ((delta_x == 0 && delta_y == 0) || Loader::DemonsSoulsMouseCamera::Live()) {
 		CenterMouseStick();
 		return MOUSE_POLL_INTERVAL_MS;
 	}
