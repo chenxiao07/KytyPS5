@@ -415,7 +415,12 @@ bindings. The captured mouse is read as raw input, without the system's pointer 
 does not reach the game (`-Set KYTY_MOUSE_SWALLOW_CLICK=0`: it does). The mouse turns the camera at each of the
 game's pad reads: each frame the game gets that frame's motion, and motion past full stick deflection carries over to
 the next frames, so a fast flick turns as far as the mouse moved (`-Set KYTY_MOUSE_READ_SYNC=0`: the stick set every
-33 ms as before). Disabling the option restores
+33 ms as before). In Demon's Souls (the supported build) the mouse turns the free camera directly, as in the PC
+Souls games: its counts become yaw and pitch radians added where the game adds the right stick's turn, inside the
+game's pitch limits, with no stick speed curve or acceleration (`-Set KYTY_MOUSE_DIRECT=0`: the mouse drives the
+right stick; `KYTY_MOUSE_DIRECT_SCALE=<x>` multiplies its speed, on top of the mouse sensitivity). While locked on
+(the middle button), and in camera modes other than the free camera, the mouse drives the right stick, so moving it
+switches the lock-on target. Disabling the option restores
 backed-up original icons on the next Play and stops applying these bindings; `launch.json`
 is not rewritten. The keyboard labels remain visible when using a controller.
 Other game versions and ZArchive files are not supported by this option. See the
