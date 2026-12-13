@@ -245,6 +245,9 @@ struct UpscaleInputs {
 	// history (effects drawn with a pattern that changes every frame). DLSS's bias towards the current color (Windows),
 	// FSR 3's reactive mask.
 	UpscaleImage reactive;
+	// KYTY_DLSS_GAME_EXPOSURE=1 (DlssGameExposure): a 1x1 R32 float image holding the game's exposure, DLSS's exposure in
+	// place of its auto exposure (no image: none).
+	UpscaleImage exposure;
 	float        jitter_x = 0.0f, jitter_y = 0.0f;       // the projection's offset, in render pixels
 	float        motion_scale_x = 0.0f, motion_scale_y = 0.0f; // motion vector * scale = render pixels to the previous
 	bool         reset = false;                           // no history (a cut, a level load)
@@ -258,6 +261,11 @@ struct UpscaleInputs {
 [[nodiscard]] bool UpscaleWithAmdRuntime(GraphicContext& graphics, vk::CommandBuffer command, const UpscaleInputs& inputs);
 // Streamline offers DLSS super resolution on this device.
 [[nodiscard]] bool UpscalerReady();
+// KYTY_DLSS_GAME_EXPOSURE=1 (Windows, Streamline; opt-in, untested in game): DLSS takes the game's own exposure (the 1x1
+// float the PS5 Pro path multiplies the upscaled image by) instead of estimating one (useAutoExposure). Its history is
+// then weighed in the brightness the game tone maps at, not DLSS's estimate (ghosting and flicker in dark scenes and at
+// fast light changes).
+[[nodiscard]] bool DlssGameExposure();
 // Streamline's DLSS super resolution without frame generation (Windows): every frame the game rendered goes to the
 // present, where Streamline does its bookkeeping once per rendered frame. Frames the presenter replaced never got there,
 // and on an RTX 2080 Ti its present call grew to 140 ms over minutes (issue #129). KYTY_PRESENT_EVERY_FRAME=0/1 overrides.
